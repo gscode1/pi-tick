@@ -1,49 +1,25 @@
 #!/usr/bin/env node
-// scripts/sync-cli.mjs — copy the bundled CLI (and its backends/) to the
-// stable path.
+// scripts/sync-cli.mjs — install the bundled CLI at the stable path.
 //
 // `npm run sync` (or `node scripts/sync-cli.mjs`) is the dev-loop shortcut
 // for getting edited files into the install location that the slash
 // commands and launchd plist / crontab reference, without having to
 // reinstall the package or open a pi session.
 //
-// In production, the extension's session_start handler does this same
-// copy. This script just makes the dev loop faster.
+// In production, the extension's session_start handler does the same
+// install. Both call the shared installer, extensions/tick/install-bundle.mjs.
 
-import { copyFileSync, existsSync, chmodSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { bundledPath, installedPath, listBundleFiles } from "../extensions/tick/bundle.mjs";
+import { installBundle } from "../extensions/tick/install-bundle.mjs";
+import { stableCliPath } from "../extensions/tick/bin/paths.mjs";
 
-const files = listBundleFiles();
-const cliSource = bundledPath("pi-tick.mjs");
-if (!existsSync(cliSource)) {
-  process.stderr.write(`sync-cli: bundled CLI not found at ${cliSource}\n`);
+const res = await installBundle();
+if (!res.ok) {
+  process.stderr.write(`sync-cli: ${res.reason}\n`);
   process.exit(1);
 }
-
-function syncOne(srcPath, destPath) {
-  if (!existsSync(srcPath)) return false;
-  let needsWrite = true;
-  if (existsSync(destPath)) {
-    try {
-      const a = readFileSync(srcPath);
-      const b = readFileSync(destPath);
-      if (a.equals(b)) needsWrite = false;
-    } catch { /* fall through */ }
-  }
-  if (needsWrite) {
-    mkdirSync(dirname(destPath), { recursive: true, mode: 0o700 });
-    copyFileSync(srcPath, destPath);
-  }
-  try { chmodSync(destPath, 0o755); } catch { /* best effort */ }
-  return needsWrite;
+if (res.action === "skipped") {
+  process.stdout.write(`sync-cli: skipped: ${res.reason}\n`);
+} else {
+  const verb = res.action === "installed" ? "synced" : "up-to-date";
+  process.stdout.write(`sync-cli: ${verb} ${stableCliPath()} (${res.version})\n`);
 }
-
-let changed = false;
-for (const rel of files) {
-  if (syncOne(bundledPath(rel), installedPath(rel))) changed = true;
-}
-
-const verb = changed ? "synced" : "up-to-date";
-process.stdout.write(`sync-cli: ${verb} ${installedPath("pi-tick.mjs")}\n`);
-

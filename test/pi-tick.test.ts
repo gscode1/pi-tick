@@ -2219,7 +2219,7 @@ test("scripts/sync-cli.mjs installs every bundle file into PI_TICK_DATA_DIR", as
     const files = listBundleFiles();
     assert.ok(files.length > 10);
     for (const rel of files) {
-      assert.ok(existsSync(join(dir, rel)), `missing installed ${rel}`);
+      assert.ok(existsSync(join(dir, "cli", "current", rel)), `missing installed ${rel}`);
     }
   });
 });

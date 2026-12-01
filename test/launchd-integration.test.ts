@@ -10,7 +10,7 @@ import { existsSync, statSync, writeFileSync, chmodSync, readFileSync, mkdirSync
 import { join, delimiter, dirname } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { pathToFileURL } from "node:url";
-import { listBundleFiles, bundledPath } from "../extensions/tick/bundle.mjs";
+import { installBundle } from "../extensions/tick/install-bundle.mjs";
 
 const isMac = process.platform === "darwin";
 const SKIP = !isMac;
@@ -63,20 +63,17 @@ macOnly("launchd-integration: add --enabled creates a loaded plist, then disable
   // extension's session_start sync installs. Previously this test hand-listed
   // five files and missed run-registry.mjs/transcript-view.mjs entirely; a
   // manifest-driven copy can't drift from what a real sync installs.
-  for (const rel of listBundleFiles()) {
-    const dest = join(dataDir, rel);
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, readFileSync(bundledPath(rel)));
-  }
+  const installed = await installBundle({ dataDir });
+  assert.ok(installed.ok, `install failed: ${(installed as any).reason}`);
   const stableCli = join(dataDir, "pi-tick.mjs");
-  chmodSync(stableCli, 0o755);
+  const codeDir = join(dataDir, "cli", "current");
 
   // Structural check: catch regressions if the sibling layout ever changes.
-  assert.ok(existsSync(join(dataDir, "paths.mjs")), "paths.mjs shipped");
-  assert.ok(existsSync(join(dataDir, "run-registry.mjs")), "run-registry.mjs shipped");
-  assert.ok(existsSync(join(dataDir, "transcript-view.mjs")), "transcript-view.mjs shipped");
+  assert.ok(existsSync(join(codeDir, "paths.mjs")), "paths.mjs shipped");
+  assert.ok(existsSync(join(codeDir, "run-registry.mjs")), "run-registry.mjs shipped");
+  assert.ok(existsSync(join(codeDir, "transcript-view.mjs")), "transcript-view.mjs shipped");
   const backendsSrc = join(new URL("../extensions/tick/bin", import.meta.url).pathname, "backends");
-  const copied = readdirSync(join(dataDir, "backends")).filter((f) => f.endsWith(".mjs")).sort();
+  const copied = readdirSync(join(codeDir, "backends")).filter((f) => f.endsWith(".mjs")).sort();
   const source = readdirSync(backendsSrc).filter((f) => f.endsWith(".mjs")).sort();
   assert.deepEqual(copied, source, "backends/*.mjs shipped");
 

@@ -17,6 +17,7 @@ export type TestEnv = {
   HOME: string;
   PI_TICK_DATA_DIR: string;
   PI_TICK_PLIST_DIR: string;
+  PI_TICK_BOOTSTRAP_RETRY_DELAY_MS: string;
   PATH: string;
   __tmpDir: string;
   __stubDir: string;
@@ -60,6 +61,8 @@ export function setupEnv(opts: {
     HOME: opts.home ?? tmpDir,
     PI_TICK_DATA_DIR: opts.dataDir,
     PI_TICK_PLIST_DIR: opts.plistDir,
+    // Keep launchd bootstrap retries (issue #32) fast under test.
+    PI_TICK_BOOTSTRAP_RETRY_DELAY_MS: "1",
     PATH: [opts.pathPrepend ?? stubDir, systemPath, userPath].filter(Boolean).join(delimiter),
     __tmpDir: tmpDir,
     __stubDir: stubDir,
