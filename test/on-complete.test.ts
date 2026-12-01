@@ -83,10 +83,14 @@ test("on-complete: jobs without one get a null callback and no log", async () =>
 test("on-complete: a callback that outlives the timeout is killed with its process group", async () => {
   const { dir, logsDir } = setup("slow");
   const child = join(dir, "grandchild.pid");
-  const cb = script(dir, "cb.sh", `sleep 30 & echo $! > ${child}; wait`);
+  const cb = script(dir, "cb.sh", `sleep 30 & echo $! > ${child}.tmp && mv ${child}.tmp ${child}; wait`);
+  // The callback never exits on its own, so "timeout" is guaranteed; the timeout
+  // only has to be long enough for a loaded machine to start the shell and
+  // publish the grandchild pid (atomically) before the group is killed.
   const status = await runCallback({ id: "slow", cwd: dir, onComplete: cb }, { runId: "r1", reason: "exit_code", exitCode: 0 },
-    { logsDir, stderr: quiet, timeoutMs: 300 });
+    { logsDir, stderr: quiet, timeoutMs: 1200 });
   assert.equal(status, "timeout");
+  assert.ok(existsSync(child), "callback published the grandchild pid before the timeout");
   const pid = Number(readFileSync(child, "utf8"));
   await new Promise((r) => setTimeout(r, 100));
   let alive = true;
