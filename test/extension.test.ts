@@ -13,6 +13,7 @@ import {
   stableCliPath as sharedStableCliPath,
 } from "../extensions/tick/bin/paths.mjs";
 import { listBundleFiles, bundledPath, installedPath } from "../extensions/tick/bundle.mjs";
+import { SHIM_SOURCE } from "../extensions/tick/install-bundle.mjs";
 
 // ─── Recording fake ExtensionAPI ─────────────────────────────────────────
 
@@ -629,8 +630,8 @@ test("paths: extension reads the same dataDir the CLI helper computes", async ()
         // in-process core and the synced CLI would diverge.
         assert.equal(sharedDataDir(), dataDir);
         assert.equal(sharedStableCliPath(), join(dataDir, "pi-tick.mjs"));
-        assert.equal(installedPath("backends/index.mjs"), join(dataDir, "backends", "index.mjs"));
-        assert.equal(installedPath("paths.mjs"), join(dataDir, "paths.mjs"));
+        assert.equal(installedPath("backends/index.mjs"), join(dataDir, "current", "backends", "index.mjs"));
+        assert.equal(installedPath("paths.mjs"), join(dataDir, "current", "paths.mjs"));
 
         // Seed a job directly, then prove the in-process /tick list sees it —
         // i.e. the extension reads the very dataDir the helper resolves.
@@ -670,7 +671,7 @@ test("sync: session_start installs tick-core.mjs next to the CLI (byte-equal)", 
 
         // The thin wrapper imports ./tick-core.mjs, so the sync MUST install it
         // alongside pi-tick.mjs or launchd/cron runs break at import time.
-        const installedCore = join(dataDir, "tick-core.mjs");
+        const installedCore = installedPath("tick-core.mjs");
         assert.ok(existsSync(installedCore), `tick-core.mjs synced to ${installedCore}`);
         const bundledSrc = new URL("../extensions/tick/bin/tick-core.mjs", import.meta.url).pathname;
         assert.ok(readFileSync(bundledSrc).equals(readFileSync(installedCore)), "synced core is byte-equal to bundled source");
@@ -702,7 +703,7 @@ test("sync: session_start installs transcript-view.mjs next to the CLI (byte-equ
         const handler = fake.handlers.get("session_start")!;
         await handler({ reason: "startup" }, makeCtx().ctx);
 
-        const installed = join(dataDir, "transcript-view.mjs");
+        const installed = installedPath("transcript-view.mjs");
         assert.ok(existsSync(installed), `transcript-view.mjs synced to ${installed}`);
         const bundledSrc = new URL("../extensions/tick/bin/transcript-view.mjs", import.meta.url).pathname;
         assert.ok(readFileSync(bundledSrc).equals(readFileSync(installed)), "synced transcript-view is byte-equal to bundled source");
@@ -735,7 +736,7 @@ test("sync: session_start installs run-registry.mjs next to the CLI (byte-equal)
         const handler = fake.handlers.get("session_start")!;
         await handler({ reason: "startup" }, makeCtx().ctx);
 
-        const installed = join(dataDir, "run-registry.mjs");
+        const installed = installedPath("run-registry.mjs");
         assert.ok(existsSync(installed), `run-registry.mjs synced to ${installed}`);
         const bundledSrc = new URL("../extensions/tick/bin/run-registry.mjs", import.meta.url).pathname;
         assert.ok(readFileSync(bundledSrc).equals(readFileSync(installed)), "synced run-registry is byte-equal to bundled source");
@@ -876,7 +877,7 @@ test("extension: session_start concurrent triggers do not cause race conditions 
 // test above doesn't exercise this (a single process's `initPromise`
 // already dedupes concurrent triggers) — this test spawns real child
 // processes so the syncs are genuinely concurrent at the OS level.
-test("sync: N concurrent syncBundledCli calls across separate processes leave a valid, byte-equal pi-tick.mjs", async () => {
+test("sync: N concurrent syncBundledCli calls across separate processes leave one valid, byte-equal release", async () => {
   await withTempDir(async (dataHome) => {
     const dataDir = join(dataHome, ".pi", "agent", "tick");
     const env = setupEnv({ dataDir, plistDir: join(dataHome, "agents") });
@@ -920,14 +921,18 @@ test("sync: N concurrent syncBundledCli calls across separate processes leave a 
       );
       const stablePath = join(dataDir, "pi-tick.mjs");
       assert.ok(existsSync(stablePath), `stable CLI exists at ${stablePath}`);
-      // No leftover temp files from a sync that crashed mid-write.
-      const leftoverTmp = readdirSync(dataDir).filter((f) => f.includes(".tmp"));
+      // No leftover temp files/dirs from a sync that crashed mid-write.
+      const leftoverTmp = [...readdirSync(dataDir), ...readdirSync(join(dataDir, "releases"))].filter((f) => f.includes(".tmp"));
       assert.deepEqual(leftoverTmp, [], `no leftover .tmp files: ${leftoverTmp.join(", ")}`);
-      // Byte-equal to the bundled source — not torn/truncated.
-      const bundledPath = join(dirname(extPath), "bin", "pi-tick.mjs");
-      assert.deepEqual(readFileSync(stablePath), readFileSync(bundledPath));
+      // Exactly one complete release, and the stable entry is the shim.
+      assert.equal(readdirSync(join(dataDir, "releases")).length, 1);
+      assert.equal(readFileSync(stablePath, "utf8"), SHIM_SOURCE);
+      // Every bundle file in the release is byte-equal to the source — not torn/truncated.
+      for (const rel of listBundleFiles()) {
+        assert.deepEqual(readFileSync(join(dataDir, "current", rel)), readFileSync(bundledPath(rel)), rel);
+      }
       // Actually loadable — a torn write would fail to parse as a module.
-      await import(`${pathToFileURL(stablePath).href}?verify=${Date.now()}`);
+      await import(`${pathToFileURL(join(dataDir, "current", "pi-tick.mjs")).href}?verify=${Date.now()}`);
     } finally {
       teardownEnv(env);
     }

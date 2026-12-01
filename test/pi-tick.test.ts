@@ -2208,7 +2208,7 @@ test("pi-tick.mjs exports only dispatch and PiTickError, not tick-core's full in
   assert.deepEqual(Object.keys(mod).sort(), ["PiTickError", "dispatch"]);
 });
 
-test("scripts/sync-cli.mjs installs every bundle file into PI_TICK_DATA_DIR", async () => {
+test("scripts/sync-cli.mjs installs every bundle file into the current release under PI_TICK_DATA_DIR", async () => {
   const { listBundleFiles, bundledPath } = await import("../extensions/tick/bundle.mjs");
   await withTempDir(async (dir) => {
     const script = join(dirname(bundledPath("pi-tick.mjs")), "..", "..", "..", "scripts", "sync-cli.mjs");
@@ -2219,7 +2219,7 @@ test("scripts/sync-cli.mjs installs every bundle file into PI_TICK_DATA_DIR", as
     const files = listBundleFiles();
     assert.ok(files.length > 10);
     for (const rel of files) {
-      assert.ok(existsSync(join(dir, rel)), `missing installed ${rel}`);
+      assert.ok(existsSync(join(dir, "current", rel)), `missing installed ${rel}`);
     }
   });
 });

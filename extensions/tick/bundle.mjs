@@ -23,9 +23,9 @@ function binDir() {
 }
 
 // Every .mjs file under bin/, as paths relative to bin/ (e.g. "pi-tick.mjs",
-// "backends/cron.mjs"). Sorted for determinism.
-export function listBundleFiles() {
-  const root = binDir();
+// "backends/cron.mjs"). Sorted for determinism. `root` overrides the bin/
+// directory (tests install synthetic bundles).
+export function listBundleFiles(root = binDir()) {
   const out = [];
   const walk = (dir) => {
     for (const entry of readdirSync(dir)) {
@@ -40,13 +40,20 @@ export function listBundleFiles() {
 }
 
 // Absolute path to a bundled (source-tree) file, given its bin/-relative path.
-export function bundledPath(rel) {
-  return join(binDir(), rel);
+export function bundledPath(rel, root = binDir()) {
+  return join(root, rel);
+}
+
+// The bin/ directory of this checkout (the bundle's source root).
+export function bundleSourceDir() {
+  return binDir();
 }
 
 // Absolute path to where a bundled file is installed under the data dir,
-// given its bin/-relative path. Mirrors bin/'s layout 1:1 (e.g.
-// "backends/cron.mjs" installs to "<dataDir>/backends/cron.mjs").
+// given its bin/-relative path. The installed code lives in versioned
+// release directories (see install-bundle.mjs); this resolves through the
+// `<dataDir>/current` symlink to the active release, mirroring bin/'s layout
+// 1:1 (e.g. "backends/cron.mjs" -> "<dataDir>/current/backends/cron.mjs").
 export function installedPath(rel) {
-  return join(dataDir(), rel);
+  return join(dataDir(), "current", rel);
 }

@@ -37,6 +37,8 @@ chmod +x ~/.pi/agent/tick/pi-tick.mjs
 #    From a source checkout you can instead run `npm run install:cli`
 #    (scripts/install.mjs): it syncs the CLI without opening a pi session
 #    and symlinks it into ~/.local/bin (override with PI_TICK_BIN_DIR).
+#    `npm run sync` does just the install; an older checkout will not
+#    replace a newer installed version unless you pass `-- --force`.
 
 # 3. macOS TCC pre-flight: launchd-spawned processes can't show TCC dialogs.
 #    Run any job once interactively with `/tick run <id>` to answer any
@@ -403,11 +405,17 @@ catalog, the run log, the plist template, and the launchctl calls. The
 extension's slash commands and LLM tools shell out to the same CLI.
 
 **The `pi-tick.mjs` "stable" path.** The extension's `session_start` handler
-copies `bin/pi-tick.mjs` to `~/.pi/agent/tick/pi-tick.mjs`. This path is
-stable across reinstalls of the extension, so the launchd plist's
-`ProgramArguments` remains valid forever. When you update the extension,
-the next session re-syncs the script; existing plists pick it up
-automatically.
+installs `bin/` as a complete, versioned release in
+`~/.pi/agent/tick/releases/<version>-<hash>/` and atomically switches the
+`~/.pi/agent/tick/current` symlink to it. `~/.pi/agent/tick/pi-tick.mjs` is a
+tiny fixed shim that runs `current/pi-tick.mjs`, so the launchd plist's
+`ProgramArguments`, crontab lines and your `~/.local/bin/pi-tick` symlink stay
+valid forever. A scheduled run resolves the release once at startup and loads
+every module from that one directory, so a sync mid-fire can never mix two
+versions. An older checkout never replaces a newer installed version
+(`npm run sync -- --force` overrides, for development); the current and one
+previous release are kept and older ones are pruned. A `jobs.json` written by
+a newer pi-tick (higher `version`) is refused rather than rewritten.
 
 ## Platform notes
 
@@ -542,7 +550,10 @@ still create-and-enable in one call by passing `enabled: true` to
 ├── jobs.json                             # the catalog (mode 0600)
 ├── runs.jsonl                            # append-only audit log (mode 0600; rotates to runs.jsonl.1 above 10 MB)
 ├── config.json                           # tick-scoped config (default-model, worktree-dir)
-├── pi-tick.mjs                           # stable copy of the CLI (mode 0755)
+├── pi-tick.mjs                           # stable shim that runs current/pi-tick.mjs (mode 0755)
+├── current -> releases/0.3.0-1a2b3c4d5e6f # symlink to the active release, switched atomically
+├── releases/                             # complete copies of the CLI bundle (current + one previous)
+│   └── 0.3.0-1a2b3c4d5e6f/               # <package version>-<content hash>
 ├── runs/                                 # per-job transcripts (mode 0700)
 │   └── nightly-recap/                    # one dir per job
 │       └── 2026-06-15T02-00-04-123Z_7c8a1234.jsonl

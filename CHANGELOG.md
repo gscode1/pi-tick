@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Install is now atomic and versioned (#32): the CLI bundle is written as a complete release under `<dataDir>/releases/<version>-<hash>/` and `<dataDir>/current` is switched by renaming a symlink, so a launchd/cron run that starts mid-sync loads one version, never a mix. `<dataDir>/pi-tick.mjs` stays the stable entry (plists, crontab entries and `~/.local/bin/pi-tick` links keep working) but is now a tiny shim that runs `current/pi-tick.mjs`. The extension's `session_start`, `npm run sync` and `npm run install:cli` share one implementation (`extensions/tick/install-bundle.mjs`).
+- An installed release with a higher version is not replaced by an older checkout (equal version with different content is allowed); `npm run sync -- --force` overrides. The CLI refuses a `jobs.json` whose `version` is newer than it supports instead of rewriting it.
+- Modules removed from the bundle no longer linger: the current and one previous release are kept, older ones are pruned, and code files left loose by the old flat layout (`tick-core.mjs`, `backends/*`, ...) are removed on first install. Data (`jobs.json`, `runs.jsonl`, `logs/`, `runs/`, `worktrees/`, ...) is never touched.
+
 ## [0.3.0] - 2026-11-25
 
 ### Added

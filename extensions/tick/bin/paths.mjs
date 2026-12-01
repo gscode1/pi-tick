@@ -32,9 +32,10 @@ export const JOB_LOG_SUFFIXES = [".out.log", ".err.log", ".callback.log"];
 export const JOB_LOG_FILES = JOB_LOG_SUFFIXES.flatMap((s) => [s, `${s}.1`]);
 
 export function stableCliPath() {
-  // The "stable" copy of the CLI, synced by the extension to
-  // ~/.pi/agent/tick/pi-tick.mjs. launchd plists and crontab entries
-  // both reference this absolute path.
+  // The "stable" entry of the CLI: a tiny shim installed at
+  // ~/.pi/agent/tick/pi-tick.mjs that runs the active release under
+  // <dataDir>/releases (see install-bundle.mjs). launchd plists and crontab
+  // entries both reference this absolute path.
   return join(dataDir(), "pi-tick.mjs");
 }
 
@@ -57,9 +58,8 @@ export function transcriptsDir() {
   return join(dataDir(), "runs");
 }
 
-// Where every other sibling .mjs file (tick-core.mjs, catalog.mjs,
-// backends/*.mjs, ...) is installed alongside the stable CLI is no longer
-// answered here one function per file — see bundle.mjs's installedPath(rel),
-// which derives the same dataDir-relative layout from the bin/ source tree
-// (issue #60).
+// Where every other .mjs file (tick-core.mjs, catalog.mjs, backends/*.mjs,
+// ...) is installed is not answered here one function per file — see
+// bundle.mjs's installedPath(rel), which derives the layout of the active
+// release (<dataDir>/current/<rel>) from the bin/ source tree (issue #60).
 

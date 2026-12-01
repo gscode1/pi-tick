@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // scripts/install.mjs — install the pi-tick CLI from a source checkout
-// without opening a pi session: sync the bundled CLI to its stable path
-// (as session_start does) and symlink it as ~/.local/bin/pi-tick
-// (override the directory with PI_TICK_BIN_DIR).
+// without opening a pi session: install the bundled CLI as session_start does
+// (versioned release + stable shim, see extensions/tick/install-bundle.mjs)
+// and symlink the stable path as ~/.local/bin/pi-tick (override the directory
+// with PI_TICK_BIN_DIR). `--force` is passed through to the installer to
+// allow replacing a newer installed version.
 //
-// Refuses while a job is running (the sync would replace its modules
-// mid-run) and never replaces a regular file at the link path.
+// Refuses while a job is running and never replaces a regular file at the
+// link path.
 import { mkdirSync, lstatSync, symlinkSync, unlinkSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
