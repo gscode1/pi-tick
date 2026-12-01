@@ -171,6 +171,9 @@ export default function (pi: ExtensionAPI): void {
           const sync = await installBundle();
           if (!sync.ok) {
             ctx.ui.notify(`pi-tick: ${sync.reason}`, "warning");
+          } else if (sync.action === "skipped") {
+            // Refused downgrade: the installed CLI is newer than this bundle.
+            ctx.ui.notify(`pi-tick: ${sync.reason}`, "warning");
           }
         } catch (err) {
           ctx.ui.notify(`pi-tick: sync failed: ${err}`, "warning");

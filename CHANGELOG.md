@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - The CLI install is now atomic and versioned: `session_start`, `npm run sync` and `npm run install:cli` share one installer that writes the code to `~/.pi/agent/tick/cli/<version>-<hash>/` and switches a `cli/current` symlink in one step. `~/.pi/agent/tick/pi-tick.mjs` becomes a small stable shim (same path, so plists, crontab entries and your `pi-tick` symlink keep working), so a scheduled run can no longer load modules from two versions (#32).
 - The installer refuses to downgrade: a checkout whose `package.json` version is older than the installed one is skipped. Same version with different content (a dev checkout) still installs; identical content is a no-op.
-- Old versions are pruned (the current and the previous one are kept), and the old flat layout (top-level `*.mjs` files and `backends/`, `agents/`, `commands/` code) is removed on first install; `jobs.json`, `runs.jsonl`, `logs/`, `runs/` and the rest of your data are untouched.
+- Old versions are pruned (the current and the previous one are kept), and the old flat layout is removed on first install, but only the files pi-tick itself used to install there (a fixed list); your own files (e.g. an `--on-complete` script `.mjs`), `jobs.json`, `runs.jsonl`, `logs/`, `runs/` and the rest of your data are untouched.
+- A session start that skips the install because the installed CLI is newer now says so.
 
 ### Fixed
 - launchd: a failed `bootstrap` is retried up to 3 times (300 ms apart) before the previous plist is restored, covering `bootout` completing asynchronously (error 5) (#32).
