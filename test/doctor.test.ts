@@ -324,7 +324,7 @@ test("launchd register: a failed bootstrap restores the previous plist and reloa
         const r = await launchdBackend.register(job("10:30") as any, opts);
         assert.equal(r.ok, false);
         assert.equal(readFileSync(pp, "utf8"), before, "previous plist restored");
-        assert.equal(lc.calls("bootstrap"), 3, "initial + failed attempt + reload of the restored plist");
+        assert.equal(lc.calls("bootstrap"), 6, "initial + failed attempt with 3 retries + reload of the restored plist");
         // Brand-new job: nothing to restore, so the plist is removed.
         const r2 = await launchdBackend.register({ ...job("10:30"), id: "fresh" } as any, opts);
         assert.equal(r2.ok, false);

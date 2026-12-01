@@ -16,11 +16,18 @@ import { enableTerminationHandling } from "./runner.mjs";
 // module that actually owns it.
 export { dispatch, PiTickError };
 
+// The stable shim (<dataDir>/pi-tick.mjs, see install-bundle.mjs) imports this
+// file from the versioned install dir and sets this flag: it is the entry
+// point even though process.argv[1] is the shim (or a symlink to it, whose
+// basename need not match).
+const SHIM_FLAG = Symbol.for("pi-tick.shim");
+
 // If executed directly (not imported), run the CLI.
 // We resolve symlinks on argv[1] so the check works whether the script was
 // invoked directly (`node pi-tick.mjs ...`), via the stable copy
 // (`~/.pi/agent/tick/pi-tick.mjs ...`), or via a symlink (`pi-tick ...`).
 function isMainModule() {
+  if (globalThis[SHIM_FLAG]) return true;
   const arg1 = process.argv[1];
   if (!arg1) return false;
   try {

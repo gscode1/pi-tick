@@ -5,8 +5,9 @@
  * formatters, dispatcher) lives in `bin/tick-core.mjs` and is shared by both
  * this extension and the thin `bin/pi-tick.mjs` CLI wrapper. This file:
  *
- *  1. On session_start, syncs the bundled `bin/pi-tick.mjs` + `bin/tick-core.mjs`
- *     to `~/.pi/agent/tick/` so launchd plists reference a stable CLI path.
+ *  1. On session_start, installs the bundled `bin/` tree under
+ *     `~/.pi/agent/tick/cli/` behind a stable `~/.pi/agent/tick/pi-tick.mjs`
+ *     shim, so launchd plists reference a stable CLI path.
  *  2. Registers the `/tick` slash command: list, run, kill, enable, disable,
  *     delete, log, show.
  *  3. Registers the LLM-callable tools `tick_create`, `tick_list`, `tick_delete`.
@@ -19,16 +20,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { dirname, join } from "node:path";
-import {
-  access,
-  chmod,
-  mkdir,
-  open,
-  readFile,
-  rename,
-  unlink,
-} from "node:fs/promises";
+import { join } from "node:path";
+import { chmod, mkdir } from "node:fs/promises";
 import { dataDir } from "./bin/paths.mjs";
 // The reusable core. The extension calls its dispatcher IN-PROCESS for
 // list/run/delete/log/show — no subprocess, no console-output parsing. The
@@ -36,59 +29,10 @@ import { dataDir } from "./bin/paths.mjs";
 import { dispatch } from "./bin/tick-core.mjs";
 import { attentionSummary } from "./bin/commands/doctor.mjs";
 import { createTick, scheduleOptsFromScheduleValue } from "./bin/commands/add.mjs";
-// The bundle manifest: every .mjs file under bin/ that the standalone CLI's
-// import closure needs installed alongside it. Derived by walking bin/, not
-// hand-listed — see bundle.mjs for why (issue #60).
-import { listBundleFiles, bundledPath, installedPath } from "./bundle.mjs";
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-let syncOneFileTmpCounter = 0;
-
-async function syncOneFile(src: string, dest: string, mode: number): Promise<boolean> {
-  if (!(await exists(src))) return false;
-  let needsWrite = true;
-  if (await exists(dest)) {
-    try {
-      const a = await readFile(src);
-      const b = await readFile(dest);
-      if (a.equals(b)) needsWrite = false;
-    } catch { /* fall through */ }
-  }
-  if (needsWrite) {
-    await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
-    // Write to a sibling temp file then rename over the destination
-    // (issue #49). Two session_start syncs racing on the same dest used
-    // to both copyFile() directly, and a process reading mid-write could
-    // see a torn/truncated file. rename() on the same filesystem is
-    // atomic, so concurrent syncs now see either the old or new file,
-    // never a partial one.
-    const tmp = `${dest}.${process.pid}.${syncOneFileTmpCounter++}.tmp`;
-    const data = await readFile(src);
-    const fh = await open(tmp, "w", mode);
-    try {
-      await fh.writeFile(data);
-      await fh.sync();
-    } finally {
-      await fh.close();
-    }
-    try {
-      await rename(tmp, dest);
-    } catch (err) {
-      try { await unlink(tmp); } catch { /* best effort cleanup */ }
-      throw err;
-    }
-  }
-  try { await chmod(dest, mode); } catch { /* best effort */ }
-  return needsWrite;
-}
+// The one installer for the standalone CLI (shared with scripts/sync-cli.mjs
+// and scripts/install.mjs): versioned install dir, atomic switch, downgrade
+// guard, stale cleanup. See install-bundle.mjs (issue #32).
+import { installBundle } from "./install-bundle.mjs";
 
 // ─── runCli ──────────────────────────────────────────────────────────────
 
@@ -144,26 +88,6 @@ async function runCli(
 const silentSink = { write: (_chunk: string | Uint8Array) => true };
 
 // ─── Sync (session_start) ────────────────────────────────────────────────
-
-async function syncBundledCli(): Promise<{ ok: boolean; reason?: string }> {
-  // The manifest is derived by walking bin/ (issue #60) — every .mjs file
-  // there, including bin/backends/*.mjs, is part of tick-core.mjs's static
-  // import closure and must be installed alongside the stable CLI or a
-  // launchd/cron-spawned `pi-tick run <id>` fails to load.
-  const files = listBundleFiles();
-  if (!files.includes("pi-tick.mjs")) {
-    return { ok: false, reason: `bundled CLI not found under ${bundledPath("")}` };
-  }
-  await mkdir(dataDir(), { recursive: true, mode: 0o700 });
-
-  for (const rel of files) {
-    // pi-tick.mjs is the executable entry point; every sibling module is
-    // imported, never executed directly.
-    const mode = rel === "pi-tick.mjs" ? 0o755 : 0o644;
-    await syncOneFile(bundledPath(rel), installedPath(rel), mode);
-  }
-  return { ok: true };
-}
 
 async function ensureLogsDir(): Promise<void> {
   const d = join(dataDir(), "logs");
@@ -244,7 +168,7 @@ export default function (pi: ExtensionAPI): void {
     if (!initPromise) {
       initPromise = (async () => {
         try {
-          const sync = await syncBundledCli();
+          const sync = await installBundle();
           if (!sync.ok) {
             ctx.ui.notify(`pi-tick: ${sync.reason}`, "warning");
           }

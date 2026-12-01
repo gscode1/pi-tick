@@ -199,6 +199,32 @@ function bootstrap(jobId) {
   return { ok: true };
 }
 
+// `bootout` can complete asynchronously, so an immediate `bootstrap` of the
+// same label may fail (launchd error 5, "Input/output error"). Retry a failed
+// bootstrap a few times with a short delay before giving up. Only a non-zero
+// exit status is retried: when launchctl itself cannot be spawned
+// (status null, res.error set) waiting will not help.
+const BOOTSTRAP_RETRIES = 3;
+const BOOTSTRAP_RETRY_DELAY_MS = 300;
+
+function envInt(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
+async function bootstrapWithRetry(jobId, opts = {}) {
+  const retries = opts.bootstrapRetries ?? envInt("PI_TICK_BOOTSTRAP_RETRIES", BOOTSTRAP_RETRIES);
+  const delayMs = opts.bootstrapRetryDelayMs ?? envInt("PI_TICK_BOOTSTRAP_RETRY_DELAY_MS", BOOTSTRAP_RETRY_DELAY_MS);
+  let boot = bootstrap(jobId);
+  for (let i = 0; i < retries && !boot.ok && typeof boot.status === "number"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    boot = bootstrap(jobId);
+  }
+  return boot;
+}
+
 // The port both backends implement (issue #62): name, minimumIntervalSeconds,
 // and label are plain data; register/unregister/unregisterAndDelete/
 // listRegistered are uniformly async even though launchd's own work here is
@@ -248,7 +274,7 @@ export const launchdBackend = {
 
     // Idempotent re-registration: always bootout first, ignore errors.
     bootout(job.id);
-    const boot = bootstrap(job.id);
+    const boot = await bootstrapWithRetry(job.id, opts);
     if (!boot.ok) {
       if (previous === null) {
         try { unlinkSync(pp); } catch { /* already gone */ }

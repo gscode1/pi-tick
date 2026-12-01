@@ -402,12 +402,18 @@ terminal    ──┘                            │
 catalog, the run log, the plist template, and the launchctl calls. The
 extension's slash commands and LLM tools shell out to the same CLI.
 
-**The `pi-tick.mjs` "stable" path.** The extension's `session_start` handler
-copies `bin/pi-tick.mjs` to `~/.pi/agent/tick/pi-tick.mjs`. This path is
-stable across reinstalls of the extension, so the launchd plist's
-`ProgramArguments` remains valid forever. When you update the extension,
-the next session re-syncs the script; existing plists pick it up
-automatically.
+**The `pi-tick.mjs` "stable" path.** `~/.pi/agent/tick/pi-tick.mjs` is a tiny
+shim that never changes location, so launchd plists, crontab lines and your
+`~/.local/bin/pi-tick` symlink stay valid forever. The extension's
+`session_start` handler installs the bundled `bin/` tree into a versioned
+directory, `~/.pi/agent/tick/cli/<version>-<hash>/`, and atomically repoints
+the `cli/current` symlink at it; the shim resolves `current` once per process,
+so a scheduled run never mixes files from two versions. An install whose
+package version is older than the installed one is skipped (no downgrades from
+an old checkout); the newest previous version dir is kept for a run still
+loading from it and older ones are deleted. Existing plists pick up a new
+version automatically. `session_start`, `npm run sync` and `npm run install:cli`
+all use the same installer (`extensions/tick/install-bundle.mjs`).
 
 ## Platform notes
 
@@ -542,7 +548,10 @@ still create-and-enable in one call by passing `enabled: true` to
 ├── jobs.json                             # the catalog (mode 0600)
 ├── runs.jsonl                            # append-only audit log (mode 0600; rotates to runs.jsonl.1 above 10 MB)
 ├── config.json                           # tick-scoped config (default-model, worktree-dir)
-├── pi-tick.mjs                           # stable copy of the CLI (mode 0755)
+├── pi-tick.mjs                           # stable shim; plists/crontab/symlinks point here (mode 0755)
+├── cli/                                  # installed CLI code (replaced on upgrade; not user data)
+│   ├── current -> 0.3.0-1a2b3c4d5e6f     # atomically swapped symlink
+│   └── 0.3.0-1a2b3c4d5e6f/               # <version>-<content hash>; mirrors extensions/tick/bin/
 ├── runs/                                 # per-job transcripts (mode 0700)
 │   └── nightly-recap/                    # one dir per job
 │       └── 2026-06-15T02-00-04-123Z_7c8a1234.jsonl
