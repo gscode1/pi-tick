@@ -62,12 +62,16 @@ function makeTreeStub(mode: "term-victim" | "exit0") {
   const piPidFile = join(stubDir, `pi-${n}.pid`);
   const doneFile = join(stubDir, `done-${n}.flag`);
   const script = join(stubDir, `pi-${n}.mjs`);
-  const descSrc = `process.on("SIGTERM",()=>{});setInterval(()=>{},1000);setTimeout(()=>process.exit(0),30000);`;
+  // Readiness handshake: the descendant publishes its pid only AFTER installing
+  // the TERM-ignoring handler (atomic rename), and pi publishes its own pid /
+  // done flag only after seeing that, so a test that waits on those files never
+  // kills a descendant that is still booting with the default SIGTERM action.
+  const descSrc = `process.on("SIGTERM",()=>{});require("fs").writeFileSync(${JSON.stringify(pidFile + ".tmp")},String(process.pid));require("fs").renameSync(${JSON.stringify(pidFile + ".tmp")},${JSON.stringify(pidFile)});setInterval(()=>{},1000);setTimeout(()=>process.exit(0),30000);`;
   writeFileSync(script, `#!${process.execPath}
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, existsSync } from "node:fs";
 const d = spawn(process.execPath, ["-e", ${JSON.stringify(descSrc)}], { stdio: ["ignore", "inherit", "inherit"] });
-writeFileSync(${JSON.stringify(pidFile)}, String(d.pid));
+while (!existsSync(${JSON.stringify(pidFile)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 writeFileSync(${JSON.stringify(piPidFile)}, String(process.pid));
 ${mode === "exit0" ? `writeFileSync(${JSON.stringify(doneFile)}, "1"); d.unref(); setTimeout(() => process.exit(0), 50);` : `setInterval(() => {}, 1000);`}
 `, { mode: 0o755 });
@@ -102,7 +106,7 @@ test("kill: SIGKILLs the process group when a descendant ignores SIGTERM, and th
   let desc: number | null = null;
   try {
     const p = runner.runJob(job("kill-tree", { killGraceMs: 30000 }), "manual", baseOpts({ piPath: stub.script, drainMs: 300 }));
-    assert.ok(await waitFor(() => !!stub.descPid() && !!registry.readActiveRun("kill-tree")?.childPid), "tree is up");
+    assert.ok(await waitFor(() => !!stub.descPid() && !!stub.piPid() && !!registry.readActiveRun("kill-tree")?.childPid), "tree is up and descendant has installed its SIGTERM trap");
     desc = stub.descPid();
     const t0 = Date.now();
     const res = await registry.killActiveRun("kill-tree", { graceMs: 400, pollMs: 20 });
