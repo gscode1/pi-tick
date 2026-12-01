@@ -24,5 +24,8 @@ export function createLifecycle() {
     getFinalText: () => last,
     getLastUsage: () => null,
     getFinalError: () => null,
+    // A script's output says nothing about what it did, so a command job is
+    // only retried when it never spawned (retry.mjs: attemptRetryable).
+    getRetryFacts: () => ({ toolEvidence: false, parseComplete: true }),
   };
 }

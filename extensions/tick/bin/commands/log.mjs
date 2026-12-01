@@ -6,7 +6,7 @@ import { runsFile } from "../paths.mjs";
 import { ensureFileMode } from "../catalog.mjs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
-import { tailRunLines, formatLocal, durationSeconds } from "../format.mjs";
+import { tailRunLines, formatLocal, durationSeconds, attemptLabel } from "../format.mjs";
 import { printTable } from "../display.mjs";
 
 // Parse a duration string like "30m", "2h", "1d", "90s" into milliseconds.
@@ -97,7 +97,12 @@ export function cmdLog(argv, { stdout = process.stdout, stderr = process.stderr 
   // The branch column (worktree-isolated runs: `tick/<id>/<runId>`, the
   // diffstat in parentheses) only appears when a shown run has a branch.
   const showBranch = tail.some((r) => r.branch);
-  const headers = ["jobId", "runId", "startedAt", "finishedAt", "duration", "exitCode", "tokens",
+  // The attempt column (--retries) only appears when a shown run is part of a
+  // retry chain: "1 (retried)" for a failure that was retried, "2 (final)"
+  // for the attempt that ended the chain.
+  const showAttempt = tail.some((r) => attemptLabel(r) !== "");
+  const headers = ["jobId", "runId", "startedAt", "finishedAt", "duration", "exitCode",
+    ...(showAttempt ? ["attempt"] : []), "tokens",
     ...(showBranch ? ["branch"] : []), "transcript", "error"];
   const rows = tail.map((r) => [
     r.jobId,
@@ -106,6 +111,7 @@ export function cmdLog(argv, { stdout = process.stdout, stderr = process.stderr 
     formatLocal(r.finishedAt),
     `${durationSeconds(r.startedAt, r.finishedAt)}s`,
     String(r.exitCode),
+    ...(showAttempt ? [attemptLabel(r)] : []),
     r.tokens ? `${r.tokens.input}/${r.tokens.output}` : "",
     ...(showBranch ? [r.branch ? `${r.branch}${r.diffstat ? ` (${r.diffstat.filesChanged}f +${r.diffstat.insertions} -${r.diffstat.deletions})` : ""}` : ""] : []),
     r.transcriptPath || "",

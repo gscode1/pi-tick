@@ -46,7 +46,9 @@ async function unregisterQuietly(id, stderr, what) {
   }
 }
 
-export async function cmdRun(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
+// `runOptions` is for tests only (dispatch never passes it): extra runJob
+// options such as a spawn stub or the clock/sleep that drive retry waits.
+export async function cmdRun(argv, { stdout = process.stdout, stderr = process.stderr, runOptions = {} } = {}) {
   const flags = parseFlags(argv);
   const pos = flags._;
   if (pos.length < 1) fail(`run requires a job id`, 2);
@@ -145,12 +147,18 @@ export async function cmdRun(argv, { stdout = process.stdout, stderr = process.s
   // starts; accepted.)
   const live = getActiveRun(id);
   if (live) {
-    stderr.write(`pi-tick: job '${id}' is already running (run ${live.runId || "?"}, started ${live.startedAt || "?"}); not starting another\n`);
+    // A retry chain (--retries) waiting between attempts holds the slot too.
+    stderr.write(live.state === "retrying"
+      ? `pi-tick: job '${id}' is waiting to retry (attempt ${live.attempt}/${live.maxAttempts} at ${live.retryAt}); not starting another ('pi-tick kill ${id}' cancels it)\n`
+      : `pi-tick: job '${id}' is already running (run ${live.runId || "?"}, started ${live.startedAt || "?"}); not starting another\n`);
     return trigger === "manual" ? 5 : 0;
   }
 
   // Claim only after all pre-run validation succeeds. A failed validation
   // must leave the one-shot available for a later scheduled invocation.
+  // The claim covers the whole runJob below: with --retries all attempts
+  // happen inside that one call, so a one-shot is consumed exactly once and
+  // unregistered only after its last attempt (or a cancelled retry wait).
   let claimedOnce = false;
   if (trigger === "external" && job.schedule?.kind === "once") {
     const claimed = await claimOnceJob(id);
@@ -173,7 +181,8 @@ export async function cmdRun(argv, { stdout = process.stdout, stderr = process.s
     defaultModel: config.defaultModel,
     worktreeDir: config.worktreeDir,
     skipGuard,
-    stderr
+    stderr,
+    ...runOptions,
   });
 
   // A guard that skipped the run is routine (quiet for the scheduler's log

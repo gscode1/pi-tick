@@ -18,6 +18,7 @@ Usage:
                    [--when "<shell cmd>"] [--when-timeout SECONDS] \\
                    [--isolate worktree --base <ref> [--worktree-dir <abs path>] \\
                     [--setup "<shell cmd>"] [--setup-timeout SECONDS]] \\
+                   [--retries N [--retry-delay <dur>]] \\
                    [--timeout-ms N] [--idle-timeout-ms N] \\
                    [--max-output-bytes N] [--kill-grace-ms N]
   pi-tick list [--json]
@@ -64,6 +65,18 @@ worktree is removed; the run record gains branch and diffstat, --on-complete
 receives them, and "show <id> --diff" prints the diff. A run whose worktree or
 setup fails is recorded as "worktree_failed" / "setup_failed" without running
 the agent. Branches are never deleted by pi-tick.
+
+--retries N (0-5, default 0; daily, weekly and once jobs only) re-runs a
+failed attempt inside the same run after --retry-delay (1s-1h, default 30s,
+doubled per retry up to 1h). Only attempts that cannot have changed anything
+are retried: the agent never started, or a pi run that failed without a single
+tool call. Timeouts, kills, signals, guard/setup failures and --agent command
+runs that started are never retried. The --when guard, the worktree and
+--setup run once; --timeout-ms is one budget for all attempts and waits (a
+retry that would not start before it ends is skipped). Each attempt has its
+own run record (attempt, finalAttempt) and transcript; only the last one
+updates "list" and fires --on-complete. "list" shows "retrying 2/4 at HH:MM"
+while waiting; "kill" cancels the wait.
 
   pi-tick doctor        # find enabled jobs that silently stopped: missing or
                         # changed scheduler entry, node/pi/cwd/--on-complete
