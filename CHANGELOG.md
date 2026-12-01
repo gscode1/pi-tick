@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `pi-tick add --retries N [--retry-delay <dur>]` (`N` 0–5, delay 1s–1h, default 30s, doubled per retry up to 1h; daily, weekly and once jobs): re-runs a failed attempt inside the same run, but only when it cannot have changed anything — the agent never spawned, or a pi run failed with a fully parsed event stream showing no tool call. Timeouts, kills, signals, guard/setup failures and command jobs that started are never retried. The `--when` guard, `--isolate` worktree and `--setup` run once per chain; `--timeout-ms` is one budget for all attempts and waits. Each attempt gets its own transcript and run record (`chainId`, `attempt`, `finalAttempt`); only the final one updates `lastRun` and fires `--on-complete`. `list` shows `retrying 2/4 at HH:MM` while waiting, `kill` cancels the wait, `log`/`show` label attempts. CLI-only (#62).
+
 ### Changed
 - The CLI install is now atomic and versioned: `session_start`, `npm run sync` and `npm run install:cli` share one installer that writes the code to `~/.pi/agent/tick/cli/<version>-<hash>/` and switches a `cli/current` symlink in one step. `~/.pi/agent/tick/pi-tick.mjs` becomes a small stable shim (same path, so plists, crontab entries and your `pi-tick` symlink keep working), so a scheduled run can no longer load modules from two versions (#32).
 - The installer refuses to downgrade: a checkout whose `package.json` version is older than the installed one is skipped. Same version with different content (a dev checkout) still installs; identical content is a no-op.
