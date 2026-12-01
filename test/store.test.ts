@@ -10,7 +10,7 @@ import {
   appendJsonl,
   RUNTIME_DEFAULTS,
 } from "../extensions/tick/bin/catalog.mjs";
-import { withTempDir, setupEnv, withEnv, teardownEnv, fileMode } from "./_helpers.ts";
+import { withTempDir, setupEnv, withEnv, teardownEnv, fileMode, runNode, cliScript } from "./_helpers.ts";
 import { join, sep } from "node:path";
 import { writeFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -225,5 +225,55 @@ test("RUNTIME_DEFAULTS holds the documented defaults for all four runtime contro
     idleTimeoutMs: 0,
     maxOutputBytes: 0,
     killGraceMs: 5000,
+  });
+});
+
+test("loadCatalog refuses a catalog newer than SCHEDULE_VERSION", async () => {
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, () => {
+        writeFileSync(join(dir, "jobs.json"), JSON.stringify({ version: 2, jobs: [] }), "utf8");
+        assert.throws(
+          () => loadCatalog(),
+          /is version 2, newer than this pi-tick supports \(1\); update pi-tick/,
+        );
+      });
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
+
+test("loadCatalog loads version 1 and unversioned catalogs", async () => {
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, () => {
+        writeFileSync(join(dir, "jobs.json"), JSON.stringify({ version: 1, jobs: [] }), "utf8");
+        assert.deepEqual(loadCatalog().jobs, []);
+        writeFileSync(join(dir, "jobs.json"), JSON.stringify({ jobs: [] }), "utf8");
+        assert.deepEqual(loadCatalog().jobs, []);
+      });
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
+
+test("CLI list on a newer catalog exits 1 and leaves jobs.json untouched", async () => {
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      const path = join(dir, "jobs.json");
+      writeFileSync(path, JSON.stringify({ version: 2, jobs: [{ id: "x", future: true }] }), "utf8");
+      const before = readFileSync(path);
+      const r = runNode(cliScript(), ["list"], env);
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /is version 2, newer than this pi-tick supports/);
+      assert.ok(readFileSync(path).equals(before));
+    } finally {
+      teardownEnv(env);
+    }
   });
 });
