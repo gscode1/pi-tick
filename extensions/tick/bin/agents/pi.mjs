@@ -76,6 +76,28 @@ export function buildRunArgs(job, { defaultModel, promptText = job.prompt }) {
 // stopReasons of a final assistant message that mean the turn did not finish.
 const FAILED_STOP_REASONS = new Set(["error", "aborted", "toolUse"]);
 
+// Whether a message (assistant or tool-result shaped; see transcript-view.mjs
+// for the shapes) shows that a tool was called or answered.
+function messageShowsTool(m) {
+  if (!m || typeof m !== "object") return false;
+  if (m.role === "tool" || m.role === "toolResult") return true;
+  if (m.stopReason === "toolUse") return true;
+  return Array.isArray(m.content) && m.content.some((p) => p && (p.type === "toolCall" || p.type === "tool_use"));
+}
+
+// Whether one event of pi's stream is evidence of tool use: a tool execution
+// event, a message carrying a tool call or result (also inside agent_end /
+// turn_end summaries), or a streamed tool-call delta.
+export function eventShowsTool(evt) {
+  if (!evt || typeof evt.type !== "string") return false;
+  if (evt.type.startsWith("tool_execution_")) return true;
+  if (messageShowsTool(evt.message)) return true;
+  if (Array.isArray(evt.messages) && evt.messages.some(messageShowsTool)) return true;
+  if (Array.isArray(evt.toolResults) && evt.toolResults.length > 0) return true;
+  const delta = evt.assistantMessageEvent;
+  return !!delta && typeof delta.type === "string" && /^tool_?call/i.test(delta.type);
+}
+
 // ─── Phase: RPC handshake lifecycle ────────────────────────────────────
 // Keeps a slash-command job's (--mode rpc) stdin open until the assistant
 // turn finishes — closing it right after the prompt only proves pi
@@ -85,12 +107,20 @@ const FAILED_STOP_REASONS = new Set(["error", "aborted", "toolUse"]);
 // to the agent, e.g. a built-in slash command) falls back to closing it
 // too. Also tracks usage/final-text from message_end events, which the
 // run record needs.
+//
+// For retries (issue #62) it also latches, for the WHOLE child lifetime:
+//  - tool evidence (eventShowsTool): never reset by a new turn or by an
+//    agent_end with willRetry, since pi's own retry does not undo a tool call;
+//  - whether every line parsed: a line that is not JSON may hide an event, so
+//    "no tool evidence" can no longer be trusted.
 export function createRpcLifecycle({ isSlashCommand, child }) {
   let agentStarted = false;
   let closeTimer = null;
   let lastUsage = null;
   let finalText = null;
   let finalError = null;
+  let toolEvidence = false;
+  let parseComplete = true;
 
   const closeStdin = () => {
     if (isSlashCommand && child.stdin && !child.stdin.destroyed) {
@@ -100,6 +130,7 @@ export function createRpcLifecycle({ isSlashCommand, child }) {
 
   const handleEvent = (evt) => {
     if (!evt || typeof evt.type !== "string") return;
+    if (!toolEvidence && eventShowsTool(evt)) toolEvidence = true;
     if (evt.type === "agent_start") {
       agentStarted = true;
       if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
@@ -149,7 +180,9 @@ export function createRpcLifecycle({ isSlashCommand, child }) {
       }
     },
     handleLine: (line) => {
-      try { handleEvent(JSON.parse(line)); } catch { /* not JSON; ignore */ }
+      let evt;
+      try { evt = JSON.parse(line); } catch { parseComplete = false; return; /* not JSON; ignore */ }
+      try { handleEvent(evt); } catch { parseComplete = false; }
     },
     clear: () => {
       if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
@@ -157,5 +190,7 @@ export function createRpcLifecycle({ isSlashCommand, child }) {
     getLastUsage: () => lastUsage,
     getFinalText: () => finalText,
     getFinalError: () => finalError,
+    // { toolEvidence, parseComplete }: see the notes above createRpcLifecycle.
+    getRetryFacts: () => ({ toolEvidence, parseComplete }),
   };
 }

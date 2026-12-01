@@ -37,6 +37,19 @@
 //    active/<id>.<runId>.kill (never rewriting the active file), carrying the
 //    request time. The runner honours it only if the child ended by signal or
 //    exited at/after the request.
+//
+// Retry chains (issue #62, `--retries`): one runJob may spawn several
+// attempts. Its record carries `chainId` (the first attempt's runId — the
+// chain's one ownership and kill-marker identity), `attempt`, `maxAttempts`
+// and `state` ("running" | "retrying", the latter with `retryAt`).
+//  - The chain owns the record from its first spawn to its final record,
+//    moving between attempts with owner-checked rewrites (transitionActiveRun),
+//    never clear-then-write, so the job's slot is never free in between.
+//  - Between attempts there is no child: such a record is live while the
+//    runner (pid + start time) is. A runner that died mid-wait is reaped like
+//    any dead runner: one `orphaned` run record, and nothing is replayed.
+//  - `kill` between attempts writes the marker and waits for the runner to
+//    cancel the chain. It never signals the runner pid.
 import { readFileSync, existsSync, unlinkSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -51,8 +64,21 @@ export function activeRunPath(jobId) {
   return join(activeRunsDir(), `${jobId}.json`);
 }
 
-export function killMarkerPath(jobId, runId) {
-  return join(activeRunsDir(), `${jobId}.${runId}.kill`);
+// `ownerId` is the record's owner id (activeOwnerId): the runId, or for a retry
+// chain its chainId (equal to the first attempt's runId).
+export function killMarkerPath(jobId, ownerId) {
+  return join(activeRunsDir(), `${jobId}.${ownerId}.kill`);
+}
+
+// The identity that owns an active record and names its kill marker.
+export function activeOwnerId(rec) {
+  return rec ? (rec.chainId || rec.runId || null) : null;
+}
+
+// A retry chain's record whose runner is alive: it holds the job's slot
+// whether or not an attempt's child is running right now.
+function isLiveChain(rec) {
+  return !!rec && !rec.orphaned && Number.isInteger(rec.maxAttempts) && rec.maxAttempts > 1;
 }
 
 // process.kill(pid, 0) throws EPERM when the pid belongs to another user —
@@ -122,19 +148,26 @@ function childState(rec) {
   return { alive: isGroupAlive(pid), stale: false };
 }
 
-function removeActiveFiles(jobId, runId) {
+function removeActiveFiles(jobId, ownerId) {
   try { unlinkSync(activeRunPath(jobId)); } catch { /* best effort */ }
-  if (runId) { try { unlinkSync(killMarkerPath(jobId, runId)); } catch { /* best effort */ } }
+  if (ownerId) { try { unlinkSync(killMarkerPath(jobId, ownerId)); } catch { /* best effort */ } }
 }
 
 // A run whose runner died without writing a run record: log it as `orphaned`.
+// For a retry chain this is the chain's last record (the attempt that was
+// running, or the one a dead waiter never started): nothing replays it.
 function recordOrphan(rec) {
   try {
     const now = new Date().toISOString();
+    const waiting = rec.state === "retrying";
     appendJsonl(runsFile(), {
       runId: rec.runId, jobId: rec.jobId, triggerKind: rec.triggerKind || "external",
       startedAt: rec.startedAt || now, finishedAt: now, exitCode: 1, reason: "orphaned",
-      error: "runner exited without recording the run", model: null,
+      error: waiting
+        ? `runner exited during a retry wait; attempt ${rec.attempt ?? "?"} was not started`
+        : "runner exited without recording the run",
+      model: null,
+      ...(rec.chainId ? { chainId: rec.chainId, attempt: Number.isInteger(rec.attempt) ? rec.attempt : 1, finalAttempt: true } : {}),
     });
     ensureFileMode(runsFile(), 0o600);
   } catch { /* best effort */ }
@@ -160,7 +193,7 @@ function readOwnedRecord(jobId) {
   // Whoever removes the file logs the orphan, so concurrent readers don't both.
   let removed = false;
   try { unlinkSync(p); removed = true; } catch { /* already gone */ }
-  removeActiveFiles(jobId, rec && rec.runId);
+  removeActiveFiles(jobId, activeOwnerId(rec));
   if (removed && rec && rec.jobId === jobId && rec.runId) recordOrphan(rec);
   return null;
 }
@@ -168,11 +201,14 @@ function readOwnedRecord(jobId) {
 // The job's live active run, or null. Live = runner alive and the child (or
 // its process group) alive. A record whose child is gone but whose runner is
 // still finalizing is reported as not running, but not deleted.
+// A retry chain is live for as long as its runner is: between attempts
+// (`state: "retrying"`, or an attempt just ended) it has no child at all.
 export function readActiveRun(jobId) {
   const rec = readOwnedRecord(jobId);
   if (!rec) return null;
+  if (isLiveChain(rec)) return rec;
   const st = childState(rec);
-  if (st.stale) { removeActiveFiles(jobId, rec.runId); return null; }
+  if (st.stale) { removeActiveFiles(jobId, activeOwnerId(rec)); return null; }
   return st.alive ? rec : null;
 }
 
@@ -181,10 +217,26 @@ export function writeActiveRun(jobId, rec) {
   writeAtomic(activeRunPath(jobId), rec);
 }
 
+// Owner-checked rewrite of the active record (an atomic replace, so the file
+// never disappears in between): writes `rec` when the job has no record, a
+// stale one, or one owned by `ownerId`. Returns false, writing nothing, when a
+// different live run owns the slot.
+export function transitionActiveRun(jobId, ownerId, rec) {
+  let cur = null;
+  try { cur = JSON.parse(readFileSync(activeRunPath(jobId), "utf8")); } catch { /* missing/corrupt */ }
+  if (cur && cur.jobId === jobId && activeOwnerId(cur) !== ownerId) {
+    const live = readOwnedRecord(jobId); // reaps (and logs) a dead owner's record
+    if (live && activeOwnerId(live) !== ownerId) return false;
+  }
+  writeActiveRun(jobId, rec);
+  return true;
+}
+
 // Time (ms since epoch) at which `pi-tick kill` flagged this run, or null.
-export function readKillRequest(jobId, runId) {
+// `ownerId`: see killMarkerPath.
+export function readKillRequest(jobId, ownerId) {
   try {
-    const t = JSON.parse(readFileSync(killMarkerPath(jobId, runId), "utf8")).requestedAt;
+    const t = JSON.parse(readFileSync(killMarkerPath(jobId, ownerId), "utf8")).requestedAt;
     return Number.isFinite(t) ? t : null;
   } catch {
     return null;
@@ -197,11 +249,31 @@ export function getActiveRun(jobId) {
   return readActiveRun(jobId);
 }
 
-export function clearActiveRun(jobId, runId) {
+// Releases the job's slot if `ownerId` (a runId, or a retry chain's chainId)
+// owns it; another run's record is left alone. The owner's kill marker goes
+// either way.
+export function clearActiveRun(jobId, ownerId) {
   let rec = null;
   try { rec = JSON.parse(readFileSync(activeRunPath(jobId), "utf8")); } catch { /* missing/corrupt */ }
-  if (!rec || rec.runId === runId) removeActiveFiles(jobId, runId);
-  else if (runId) { try { unlinkSync(killMarkerPath(jobId, runId)); } catch { /* none */ } }
+  if (!rec || activeOwnerId(rec) === ownerId) removeActiveFiles(jobId, ownerId);
+  else if (ownerId) { try { unlinkSync(killMarkerPath(jobId, ownerId)); } catch { /* none */ } }
+}
+
+// Flags the run owned by `ownerId` as user-killed. The marker is a separate
+// file, written only if the active file still belongs to that owner (re-read
+// right before), and dropped again if the run vanished while writing — so a
+// kill can never resurrect a stale active record.
+function writeKillMarker(jobId, ownerId) {
+  const current = readOwnedRecord(jobId);
+  if (!current || activeOwnerId(current) !== ownerId) return;
+  try {
+    mkdirSync(activeRunsDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(killMarkerPath(jobId, ownerId), JSON.stringify({ requestedAt: Date.now() }), { mode: 0o600 });
+    const after = readOwnedRecord(jobId);
+    if (!after || activeOwnerId(after) !== ownerId) {
+      try { unlinkSync(killMarkerPath(jobId, ownerId)); } catch { /* gone */ }
+    }
+  } catch { /* best effort */ }
 }
 
 // Signal a pid's whole process group (it was spawned with `detached: true`,
@@ -232,10 +304,42 @@ export async function killActiveRun(jobId, opts) {
 }
 
 async function killTree(jobId, { graceMs = 5000, pollMs = 100 } = {}) {
-  const rec = readActiveRun(jobId);
+  let rec = readActiveRun(jobId);
   if (!rec) {
     // Runner finalizing with a dead child, or no run at all.
     return { ok: false, error: `no active run for job '${jobId}'` };
+  }
+
+  // A retry chain: flag it BEFORE looking for a child, because between
+  // attempts there is none. The runner polls for the marker while it waits
+  // and re-checks right before spawning; it cancels the chain and releases
+  // the slot. The runner pid is never signalled (in-process it is the user's
+  // pi session). If the wake wins the race and an attempt's child appears,
+  // fall through and kill that child like any other run.
+  const chain = isLiveChain(rec);
+  if (chain) {
+    const owner = activeOwnerId(rec);
+    writeKillMarker(jobId, owner);
+    const first = rec;
+    const next = first.state === "retrying" ? first.attempt : (first.attempt ?? 1) + 1;
+    const waitUntil = Date.now() + graceMs;
+    while (!childState(rec).alive) {
+      const cur = readOwnedRecord(jobId);
+      if (!cur || cur.orphaned || activeOwnerId(cur) !== owner) {
+        // The chain is over. If no further attempt was possible it was just
+        // finishing: report that like any already-finished run.
+        return next > first.maxAttempts
+          ? { ok: true, alreadyDead: true }
+          : { ok: true, retryCancelled: true, attempt: next, maxAttempts: first.maxAttempts };
+      }
+      rec = cur;
+      if (childState(rec).alive) break;
+      if (Date.now() >= waitUntil) {
+        // The marker stays: the runner honours it at its next poll.
+        return { ok: true, retryCancelled: true, pending: true, attempt: next, maxAttempts: first.maxAttempts };
+      }
+      await sleep(pollMs);
+    }
   }
 
   const pid = rec.childPid;
@@ -248,27 +352,17 @@ async function killTree(jobId, { graceMs = 5000, pollMs = 100 } = {}) {
 
   const treeAlive = () => isPidAlive(pid) || isGroupAlive(pid);
   if (!treeAlive()) {
-    if (!rec.orphaned) clearActiveRun(jobId, rec.runId); // an orphan is reaped (and logged) by killActiveRun
+    // An orphan is reaped (and logged) by killActiveRun; a chain's record is
+    // its runner's to release (it is flagged above and will not retry).
+    if (!rec.orphaned && !chain) clearActiveRun(jobId, activeOwnerId(rec));
     return { ok: true, pid, alreadyDead: true, ...(rec.orphaned && { orphaned: true }) };
   }
 
   // Flag the run as user-killed BEFORE signalling: the runner reads the
   // marker when the child exits (the SIGTERM goes to the child, so the runner
-  // can't otherwise tell a kill from an ordinary failure). The marker is a
-  // separate file, written only if the active file still belongs to the same
-  // run (re-read right before), and dropped again if the run vanished while
-  // writing — so a kill can never resurrect a stale active record.
-  const current = readOwnedRecord(jobId);
-  if (current && current.runId === rec.runId) {
-    try {
-      mkdirSync(activeRunsDir(), { recursive: true, mode: 0o700 });
-      writeFileSync(killMarkerPath(jobId, rec.runId), JSON.stringify({ requestedAt: Date.now() }), { mode: 0o600 });
-      const after = readOwnedRecord(jobId);
-      if (!after || after.runId !== rec.runId) {
-        try { unlinkSync(killMarkerPath(jobId, rec.runId)); } catch { /* gone */ }
-      }
-    } catch { /* best effort */ }
-  }
+  // can't otherwise tell a kill from an ordinary failure). A chain was flagged
+  // above; its earlier request time is kept.
+  if (!chain) writeKillMarker(jobId, activeOwnerId(rec));
 
   signalProcessTree(pid, "SIGTERM");
   const deadline = Date.now() + graceMs;

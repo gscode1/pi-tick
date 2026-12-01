@@ -10,7 +10,8 @@ import {
   TRANSCRIPT_FINAL_TEXT_PREVIEW, TRANSCRIPT_PRUNE_THROTTLE_MS,
   RUNTIME_DEFAULTS,
 } from "./catalog.mjs";
-import { writeActiveRun, clearActiveRun, readKillRequest, processStart } from "./run-registry.mjs";
+import { writeActiveRun, transitionActiveRun, clearActiveRun, readKillRequest, processStart } from "./run-registry.mjs";
+import { retryPolicy, retryDelayFor, attemptRetryable } from "./retry.mjs";
 import { runsFile, JOB_LOG_FILES } from "./paths.mjs";
 import { transcriptStartMs } from "./format.mjs";
 import { agentAdapter } from "./agents/index.mjs";
@@ -352,6 +353,7 @@ function withCallback(result, callback) {
 }
 
 // ─── Phase: catalog bookkeeping + prune trigger ────────────────────────
+// Called by finishRun only, i.e. once per runJob with the final record.
 // Records the run on job.lastRun under the catalog lock, then — throttled
 // per-job via lastPrunedAt (TRANSCRIPT_PRUNE_THROTTLE_MS) so high-frequency
 // jobs don't pay the readdirSync/statSync cost every run — sweeps stale
@@ -380,6 +382,8 @@ async function updateLastRunAndPrune(jobId, record, { transcriptPath, finishedAt
           if (record.tokens) j.lastRun.tokens = record.tokens;
           if (record.agent) j.lastRun.agent = record.agent;
           if (record.branch) j.lastRun.branch = record.branch;
+          // Only a retry chain's final record gets here; say which attempt it was.
+          if (record.attempt > 1) j.lastRun.attempt = record.attempt;
           if (record.finalTextPreview) j.lastRun.finalTextPreview = record.finalTextPreview;
         }
         j.updatedAt = finishedAt;
@@ -420,24 +424,54 @@ async function updateLastRunAndPrune(jobId, record, { transcriptPath, finishedAt
   }
 }
 
-// Records a run that ended before any agent was spawned (guard skip/failure,
-// worktree/setup failure): runs.jsonl, active-run cleanup, job.lastRun. A
-// `callback` factory starts --on-complete once the run is recorded (guard
-// outcomes pass none: no agent ran, nothing to hand over).
-async function recordWithoutAgent(job, record, options, callback = null) {
-  const { transcriptsDir, logsDir, stderr = process.stderr, worktreeDir } = options;
+function appendRunRecord(record) {
   try { appendJsonl(runsFile(), record); } catch { /* best effort */ }
   try { ensureFileMode(runsFile(), 0o600); } catch { /* best effort */ }
-  clearActiveRun(job.id, record.runId);
+}
+
+// ─── Phase: completion (the one finalizer) ──────────────────────────────
+// Every runJob ends here exactly once, whatever ended it: a guard skip or
+// failure, a worktree/setup failure, the last agent attempt, or a retry wait
+// that was cancelled. `record` is the run's FINAL record (a retry chain's
+// earlier, non-final attempts are only appended to runs.jsonl). In order:
+//   1. worktree isolation is finalized (branch + removal), once per chain;
+//   2. the record is appended to runs.jsonl;
+//   3. job.lastRun is updated (job.lastSkippedAt for a guard skip);
+//   4. the job's slot is released (`ownerId` owns the active record);
+//   5. --on-complete starts (`callback` factory; none for guard outcomes: no
+//      agent ran, nothing to hand over).
+// The slot is released only after lastRun is current, so the job is never
+// "not running" with a stale lastRun; --on-complete starts last so a slow
+// callback cannot hold the slot or delay `pi-tick kill`/concurrency checks.
+async function finishRun(job, record, { ownerId, iso = null, transcriptPath = null, transcriptBytes = null, options, callback = null }) {
+  const { transcriptsDir, logsDir, stderr = process.stderr, worktreeDir } = options;
+  // Retry-chain fields only on a chain's records: a job without --retries
+  // writes exactly the record it always did (no chainId = attempt 1, final).
+  if (record.chainId) record.finalAttempt = true;
+  // Commit what the agent left to a branch and remove the worktree before
+  // the record is written, so the record (and --on-complete) carry it. The
+  // branch is named after this final record's runId (tick/<id>/<runId>), as
+  // for any run; a retry chain's worktree directory keeps its first runId.
+  if (iso) await finalizeIsolation(job, iso, record, { runId: record.runId, stderr });
+  appendRunRecord(record);
   await updateLastRunAndPrune(job.id, record, {
-    transcriptPath: null, finishedAt: record.finishedAt, transcriptsDir, logsDir, stderr, configWorktreeRoot: worktreeDir ?? null,
+    transcriptPath, finishedAt: record.finishedAt, transcriptsDir, logsDir, stderr, configWorktreeRoot: worktreeDir ?? null,
   });
+  clearActiveRun(job.id, ownerId);
   return withCallback({
     exitCode: record.exitCode, reason: record.reason, error: record.error,
     startedAt: record.startedAt, finishedAt: record.finishedAt, runId: record.runId,
-    transcriptPath: null, transcriptBytes: null, tokens: undefined, finalTextPreview: undefined,
+    transcriptPath, transcriptBytes, tokens: record.tokens, finalTextPreview: record.finalTextPreview,
+    ...(record.chainId ? { attempt: record.attempt } : {}),
     ...(record.isolate ? { branch: record.branch ?? null, diffstat: record.diffstat ?? null } : {}),
-  }, callback ? callback() : Promise.resolve(null));
+  }, callback ? callback(record) : Promise.resolve(null));
+}
+
+// Records a run that ended before any agent was spawned (guard skip/failure,
+// worktree/setup failure). No agent attempt was made, so it carries no
+// retry-chain fields.
+function recordWithoutAgent(job, record, options, callback = null) {
+  return finishRun(job, record, { ownerId: record.runId, options, callback });
 }
 
 // ─── Phase: guard (`--when`) ────────────────────────────────────────────
@@ -635,6 +669,11 @@ async function finalizeIsolation(job, iso, record, { runId, stderr }) {
 // would exist, handlers would be uninstalled, and a SIGTERM landing there
 // would kill the runner by the default action instead of recording the run as
 // `terminated`. The hold never delays exit itself: the phase handles do that.
+//
+// One runJob is one run of the job, start to finish: with `--retries` that
+// is a chain of up to N+1 agent attempts made inside this call (never a new
+// scheduler fire and never a second runJob). It resolves once, with the final
+// attempt's outcome.
 export async function runJob(job, trigger, options) {
   const hold = { terminate() {}, finished: Promise.resolve() };
   liveRuns.add(hold);
@@ -647,13 +686,23 @@ export async function runJob(job, trigger, options) {
   }
 }
 
+const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const newRunId = () => randomBytes(4).toString("hex");
+
+// How often a retry wait looks for a `pi-tick kill` marker.
+export const RETRY_POLL_MS = 500;
+
 async function runJobInner(job, trigger, options) {
-  const { piPath, transcriptsDir, logsDir, spawnFn = spawn, stderr = process.stderr, envPath, defaultModel } = options;
-  const drainMs = Number.isFinite(options.drainMs) ? options.drainMs : STREAM_DRAIN_MS;
+  const { piPath, logsDir, stderr = process.stderr, envPath, defaultModel } = options;
 
   const adapter = agentAdapter(job.agent);
   const startedAt = new Date().toISOString();
-  const runId = randomBytes(4).toString("hex");
+  // The first attempt's runId is also the chain's id: the one identity that
+  // owns the job's active record and names its kill marker for the whole
+  // runJob, however many attempts it makes (and the id of the guard/setup
+  // phases, the worktree and its branch).
+  const runId = newRunId();
+  const chainId = runId;
   const triggerKind = trigger || "external";
 
   // PWD matches cwd so shells and tools that trust $PWD see the job's directory.
@@ -665,7 +714,8 @@ async function runJobInner(job, trigger, options) {
 
   // --when guard (skipped by `run --manual --no-when`): exit 0 runs the
   // agent with the guard's stdout; anything else ends the run here, before a
-  // transcript is opened or an agent is spawned.
+  // transcript is opened or an agent is spawned. Runs once per chain: a retry
+  // reuses its stdout and never re-evaluates it.
   let whenStdout = null;
   if (job.when && !options.skipGuard) {
     const phase = await runGuardPhase(job, { runId, startedAt, triggerKind, env, agent: adapter.id, options });
@@ -687,6 +737,8 @@ async function runJobInner(job, trigger, options) {
   // --isolate worktree: after the guard (a skipped run costs nothing), a
   // fresh detached worktree of --base plus the optional --setup command. The
   // agent then runs there; see finalizeIsolation for what happens after.
+  // Created (and set up) once per chain: every attempt runs in the same
+  // worktree, and finishRun finalizes it once.
   let iso = null;
   let runCwd = job.cwd;
   if (job.isolate === ISOLATE_WORKTREE) {
@@ -698,7 +750,146 @@ async function runJobInner(job, trigger, options) {
     Object.assign(env, isolationEnv(job, phase.wt.dir));
   }
   const isoEnv = iso ? isolationEnv(job, iso.wt.dir) : {};
-  const configWorktreeRoot = options.worktreeDir ?? null;
+
+  // ── Attempts ──────────────────────────────────────────────────────────
+  // Without --retries this loop runs once. With it, a failed attempt that is
+  // safe to repeat (retry.mjs: attemptRetryable) is followed, after a backoff
+  // wait, by another one in this same process: same slot, same guard result,
+  // same worktree. See README "Retries".
+  const policy = retryPolicy(job);
+  const maxAttempts = policy.retries + 1;
+  // Injectable for tests: the clock and sleep that drive retry waits and the
+  // chain's timeout budget.
+  const now = typeof options.now === "function" ? options.now : Date.now;
+  const sleepFn = typeof options.sleep === "function" ? options.sleep : realSleep;
+  const pollMs = Number.isFinite(options.retryPollMs) && options.retryPollMs > 0 ? options.retryPollMs : RETRY_POLL_MS;
+  const timeoutMs = Number.isFinite(job.timeoutMs) ? job.timeoutMs : RUNTIME_DEFAULTS.timeoutMs;
+  const pidStart = maxAttempts > 1 ? processStart(process.pid) : null;
+
+  // One termination handle for the whole chain (CLI entry only; see
+  // enableTerminationHandling): a runner SIGTERM kills the attempt that is
+  // running, or cancels the wait between two attempts. `finished` resolves
+  // once the final record is written, so the signal handler can wait for it
+  // before exiting.
+  const chain = { terminated: false, current: null, wake: null };
+  let markFinished;
+  const finished = new Promise((r) => { markFinished = r; });
+  const handle = {
+    terminate: () => {
+      chain.terminated = true;
+      if (chain.current) chain.current();
+      if (chain.wake) chain.wake();
+    },
+    finished,
+  };
+  liveRuns.add(handle);
+  syncSignalHandlers();
+
+  // Why the chain must stop instead of starting (or waiting for) an attempt.
+  const cancelReason = () => (chain.terminated ? "terminated" : readKillRequest(job.id, chainId) !== null ? "killed" : null);
+
+  const ctx = {
+    job, adapter, chainId, triggerKind, env, runCwd, executable, args, isSlashCommand, effectiveModel, isTaskflow,
+    promptText, options, chain, maxAttempts, pidStart, chainStartedAt: startedAt,
+  };
+
+  try {
+    // --timeout-ms is ONE wall-clock budget for the whole chain, counted from
+    // the first spawn and including the waits between attempts (0 = no limit).
+    let deadline = null;
+    let att = { runId, attempt: 1, startedAt };
+    let final = null;
+    for (;;) {
+      const t = now();
+      if (timeoutMs > 0 && deadline === null) deadline = t + clampDelay(timeoutMs);
+      const wallMs = timeoutMs > 0 ? Math.max(1, deadline - t) : 0;
+      const out = await runAttempt(ctx, { ...att, wallMs });
+
+      // Retry? Only a safe failure, with attempts left, no kill/termination
+      // pending, and a wait that ends before the timeout budget does. The
+      // slot is moved to `retrying` BEFORE the attempt is recorded as
+      // non-final, with an owner-checked rewrite: it is never free in between.
+      let next = null;
+      if (att.attempt < maxAttempts && attemptRetryable(out.record, out.facts, adapter.id) && cancelReason() === null) {
+        const retryAt = now() + retryDelayFor(policy, att.attempt);
+        if (deadline === null || retryAt < deadline) next = { runId: newRunId(), attempt: att.attempt + 1, retryAt };
+      }
+      if (next) {
+        let held = false;
+        try {
+          held = transitionActiveRun(job.id, chainId, {
+            jobId: job.id, runId: next.runId, chainId, triggerKind,
+            startedAt: new Date().toISOString(), chainStartedAt: startedAt,
+            pid: process.pid, pidStart, childPid: null, childStart: null,
+            state: "retrying", attempt: next.attempt, maxAttempts, retryAt: new Date(next.retryAt).toISOString(),
+          });
+        } catch { /* cannot hold the slot: do not retry */ }
+        if (!held) next = null;
+      }
+      if (!next) { final = out; break; }
+
+      // A non-final failure: history only. No lastRun, no --on-complete, the
+      // worktree stays for the next attempt.
+      out.record.finalAttempt = false;
+      appendRunRecord(out.record);
+      stderr.write(`pi-tick: job '${job.id}' attempt ${att.attempt}/${maxAttempts} failed (${out.record.error || out.record.reason}); retrying at ${new Date(next.retryAt).toISOString()}\n`);
+
+      // Wait until retryAt (an absolute time: a machine that slept through it
+      // retries on wake), polling for `pi-tick kill` and runner termination.
+      const wake = new Promise((r) => { chain.wake = r; });
+      while (cancelReason() === null && now() < next.retryAt) {
+        await Promise.race([sleepFn(Math.min(pollMs, next.retryAt - now())), wake]);
+      }
+      chain.wake = null;
+      // Checked again right before spawning: a kill may land during the last
+      // sleep, and a late wake may be past the timeout budget.
+      let cancelled = cancelReason();
+      if (cancelled === null && deadline !== null && now() >= deadline) cancelled = "timeout";
+      if (cancelled !== null) {
+        // The pending attempt never started: a terminal record of its own
+        // (no child, no transcript), not a rewrite of the last failure.
+        const stamp = new Date().toISOString();
+        const record = {
+          runId: next.runId, jobId: job.id, triggerKind, startedAt: stamp, finishedAt: stamp,
+          exitCode: cancelled === "timeout" ? 124 : 143, reason: cancelled,
+          error: `${cancelled} during retry wait; attempt ${next.attempt}/${maxAttempts} not started`,
+          model: effectiveModel, chainId, attempt: next.attempt,
+        };
+        if (adapter.id !== "pi") record.agent = adapter.id;
+        final = { record, transcriptPath: null, transcriptBytes: null };
+        break;
+      }
+      att = { runId: next.runId, attempt: next.attempt, startedAt: new Date().toISOString() };
+    }
+
+    return await finishRun(job, final.record, {
+      ownerId: chainId, iso, transcriptPath: final.transcriptPath, transcriptBytes: final.transcriptBytes, options,
+      callback: (record) => runCallback(job, record, { logsDir, stderr, whenStdout, extraEnv: isoEnv }),
+    });
+  } finally {
+    // Safety net: whatever happened above, a chain never leaves its slot held.
+    if (maxAttempts > 1) clearActiveRun(job.id, chainId);
+    liveRuns.delete(handle);
+    syncSignalHandlers();
+    markFinished();
+  }
+}
+
+// ─── Phase: one agent attempt ───────────────────────────────────────────
+// Spawns the agent once, with its own transcript, streams, RPC lifecycle and
+// idle timer, and resolves when it has ended and its output is read:
+//   { record, transcriptPath, transcriptBytes, facts }
+// `record` is the attempt's run record (not yet written anywhere) and `facts`
+// what retry.mjs's attemptRetryable needs to know about the child. Never
+// rejects. `wallMs` is what is left of the chain's --timeout-ms (0 = no limit).
+function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
+  const {
+    job, adapter, chainId, triggerKind, env, runCwd, executable, args, isSlashCommand, effectiveModel, isTaskflow,
+    promptText, options, chain, maxAttempts, pidStart, chainStartedAt,
+  } = ctx;
+  const { transcriptsDir, spawnFn = spawn, stderr = process.stderr } = options;
+  const drainMs = Number.isFinite(options.drainMs) ? options.drainMs : STREAM_DRAIN_MS;
+  const chainFields = maxAttempts > 1 ? { chainId, attempt } : {};
 
   let transcriptStream = null;
   let transcriptPath = null;
@@ -726,28 +917,27 @@ async function runJobInner(job, trigger, options) {
       env,
       // detached makes the child its own process-group leader, so /tick
       // kill (issue #47) can signal -child.pid to reach every descendant
-      // the child itself spawns, not just the immediate pi process.
+      // the child itself spawned, not just the immediate pi process.
       detached: true,
     });
   } catch (err) {
-    if (transcriptStream) await new Promise(r => transcriptStream.end(r));
-    const finishedAt = new Date().toISOString();
-    const existingTranscriptPath = transcriptPath && existsSync(transcriptPath) ? transcriptPath : null;
-    const record = buildRunRecord({
-      runId, jobId: job.id, triggerKind, startedAt, finishedAt,
-      spawnErr: err, stderrBuf: "", finalText: "", effectiveModel, agent: adapter.id,
-      transcriptPath: existingTranscriptPath, transcriptBytes: existingTranscriptPath ? 0 : null,
-    });
-    if (iso) await finalizeIsolation(job, iso, record, { runId, stderr });
-    try { appendJsonl(runsFile(), record); } catch { /* best effort */ }
-    try { ensureFileMode(runsFile(), 0o600); } catch { /* best effort */ }
-    await updateLastRunAndPrune(job.id, record, {
-      transcriptPath: existingTranscriptPath, finishedAt, transcriptsDir, logsDir, stderr, configWorktreeRoot,
-    });
-    return withCallback(
-      { ...record, transcriptPath: existingTranscriptPath, transcriptBytes: existingTranscriptPath ? 0 : null },
-      runCallback(job, record, { logsDir, stderr, whenStdout, extraEnv: isoEnv }),
-    );
+    // The child never existed (thrown spawn failure).
+    return (async () => {
+      if (transcriptStream) await new Promise(r => transcriptStream.end(r));
+      const finishedAt = new Date().toISOString();
+      const existingTranscriptPath = transcriptPath && existsSync(transcriptPath) ? transcriptPath : null;
+      const transcriptBytes = existingTranscriptPath ? 0 : null;
+      const record = buildRunRecord({
+        runId, jobId: job.id, triggerKind, startedAt, finishedAt,
+        spawnErr: err, stderrBuf: "", finalText: "", effectiveModel, agent: adapter.id,
+        transcriptPath: existingTranscriptPath, transcriptBytes,
+      });
+      Object.assign(record, chainFields);
+      return {
+        record, transcriptPath: existingTranscriptPath, transcriptBytes,
+        facts: { spawned: false, toolEvidence: false, parseComplete: true, forcedDrain: false, transcriptError: !!transcriptWriteError, slashCommand: isSlashCommand },
+      };
+    })();
   }
 
   // Record the run as active only once the child actually exists. `pid`
@@ -757,11 +947,17 @@ async function runJobInner(job, trigger, options) {
   // targets (run-registry.mjs's killActiveRun never touches `pid`).
   // `pidStart`/`childStart` (ps start times) let readers tell a recycled pid
   // from the original process (issue #26).
+  // A retry chain's record also says so (chainId/attempt/maxAttempts/state):
+  // it stays owned by the chain between attempts, so a later attempt rewrites
+  // it with an owner check instead of taking the slot unconditionally.
   try {
-    writeActiveRun(job.id, {
+    const activeRec = {
       jobId: job.id, runId, startedAt, pid: process.pid, childPid: child.pid,
-      pidStart: processStart(process.pid), childStart: Number.isInteger(child.pid) ? processStart(child.pid) : null,
-    });
+      pidStart: pidStart ?? processStart(process.pid), childStart: Number.isInteger(child.pid) ? processStart(child.pid) : null,
+      ...(maxAttempts > 1 ? { chainId, triggerKind, chainStartedAt, state: "running", attempt, maxAttempts } : {}),
+    };
+    if (attempt === 1) writeActiveRun(job.id, activeRec);
+    else transitionActiveRun(job.id, chainId, activeRec);
   } catch { /* best effort */ }
 
   let stderrBuf = "";
@@ -786,9 +982,10 @@ async function runJobInner(job, trigger, options) {
   let spawnErr = null;
   let lineBuf = "";
   let lineOverflow = false; // current line exceeded MAX_LINE_CHARS: dropping the rest of it
+  let droppedLine = false;  // some stdout line was dropped unparsed (see noteOverflow)
 
   const controls = createRunControls(child, {
-    timeoutMs: Number.isFinite(job.timeoutMs) ? job.timeoutMs : RUNTIME_DEFAULTS.timeoutMs,
+    timeoutMs: wallMs,
     idleTimeoutMs: Number.isFinite(job.idleTimeoutMs) ? job.idleTimeoutMs : RUNTIME_DEFAULTS.idleTimeoutMs,
     killGraceMs: Number.isFinite(job.killGraceMs) ? job.killGraceMs : RUNTIME_DEFAULTS.killGraceMs,
   });
@@ -802,6 +999,7 @@ async function runJobInner(job, trigger, options) {
   const noteOverflow = (head) => {
     if (/^\s*\{\s*"type"\s*:\s*"agent_end"/.test(head.slice(0, 256))) rpc.handleLine('{"type":"agent_end"}');
     lineOverflow = true;
+    droppedLine = true;
     lineBuf = "";
   };
 
@@ -849,17 +1047,11 @@ async function runJobInner(job, trigger, options) {
   controls.armWallTimer();
   controls.resetIdleTimer();
 
-  // Register this run for runner-level termination (CLI entry only; see
-  // enableTerminationHandling) and resolve `finished` once the record is
-  // written, so a SIGTERM handler can wait for it before exiting.
-  let markFinished;
-  const finished = new Promise((r) => { markFinished = r; });
+  // Runner-level termination reaches this attempt through the chain's handle.
   // A signal arriving after the child exited (stream drain, catalog-lock wait)
   // must not signal a reaped pid or relabel a clean exit as terminated.
   let childDone = false;
-  const handle = { terminate: () => { if (!childDone) controls.killChild("terminated"); }, finished };
-  liveRuns.add(handle);
-  syncSignalHandlers();
+  chain.current = () => { if (!childDone) controls.killChild("terminated"); };
 
   return new Promise((resolve) => {
     let exitInfo = null;      // { code, signal, at } from the child's 'exit'
@@ -868,11 +1060,12 @@ async function runJobInner(job, trigger, options) {
 
     // Single finalization path, reached from 'close' (all pipes drained) or,
     // for a child that exited while a descendant still holds a pipe open,
-    // from the drain timer. `finalized` makes the record write exactly-once.
-    const finalize = async (code, signal) => {
+    // from the drain timer (`forced`). `finalized` makes it exactly-once.
+    const finalize = async (code, signal, forced = false) => {
       if (finalized) return;
       finalized = true;
       childDone = true;
+      chain.current = null;
       if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
       const exitedAt = exitInfo ? exitInfo.at : Date.now();
       // Stop reading: a lingering descendant must not keep the runner alive.
@@ -909,7 +1102,7 @@ async function runJobInner(job, trigger, options) {
       // was requested stays a normal result.
       let killReason = killReasonSoFar;
       if (!killReason) {
-        const requestedAt = readKillRequest(job.id, runId);
+        const requestedAt = readKillRequest(job.id, chainId);
         if (requestedAt !== null && (signal || exitedAt >= requestedAt)) killReason = "killed";
       }
       const record = buildRunRecord({
@@ -918,37 +1111,20 @@ async function runJobInner(job, trigger, options) {
         stderrBuf, finalText: rpc.getFinalText(), finalError: rpc.getFinalError(), effectiveModel, lastUsage: rpc.getLastUsage(),
         transcriptPath, transcriptBytes, agent: adapter.id, taskflow: isTaskflow,
       });
+      Object.assign(record, chainFields);
 
-      // Commit what the agent left to a branch and remove the worktree before
-      // the record is written, so the record (and --on-complete) carry it.
-      if (iso) await finalizeIsolation(job, iso, record, { runId, stderr });
-
-      try { appendJsonl(runsFile(), record); } catch { /* best effort */ }
-      try { ensureFileMode(runsFile(), 0o600); } catch { /* best effort */ }
-      clearActiveRun(job.id, runId);
-
-      await updateLastRunAndPrune(job.id, record, { transcriptPath, finishedAt, transcriptsDir, logsDir, stderr, configWorktreeRoot });
-
-      liveRuns.delete(handle);
-      syncSignalHandlers();
-      markFinished();
-
-      // --on-complete runs only now: the run is recorded and no longer
-      // active, so a slow callback cannot hold the job's slot or delay
-      // `pi-tick kill`/concurrency checks.
-      resolve(withCallback({
-        exitCode: record.exitCode,
-        reason: record.reason,
-        error: record.error,
-        startedAt,
-        finishedAt,
-        runId,
-        transcriptPath,
-        transcriptBytes,
-        tokens: record.tokens,
-        finalTextPreview: record.finalTextPreview,
-        ...(iso ? { branch: record.branch, diffstat: record.diffstat } : {}),
-      }, runCallback(job, record, { logsDir, stderr, whenStdout, extraEnv: isoEnv })));
+      const seen = rpc.getRetryFacts();
+      resolve({
+        record, transcriptPath, transcriptBytes,
+        facts: {
+          spawned: !spawnErr,
+          toolEvidence: seen.toolEvidence,
+          parseComplete: seen.parseComplete && !droppedLine,
+          forcedDrain: forced,
+          transcriptError: !!transcriptWriteError,
+          slashCommand: isSlashCommand,
+        },
+      });
     };
 
     child.on("error", (err) => {
@@ -964,7 +1140,7 @@ async function runJobInner(job, trigger, options) {
       childDone = true;
       controls.onChildExit();
       if (!finalized && !drainTimer) {
-        drainTimer = setTimeout(() => finalize(code, signal), drainMs);
+        drainTimer = setTimeout(() => finalize(code, signal, true), drainMs);
       }
     });
     child.on("close", (code, signal) => finalize(code, signal));

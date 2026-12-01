@@ -24,6 +24,17 @@ export function durationSeconds(start, end) {
   return Math.max(0, Math.round((b - a) / 1000));
 }
 
+// Label for a run record that is part of a retry chain (--retries): "1
+// (retried)" for a failure that was followed by another attempt, "3 (final)"
+// for the attempt that ended the chain. "" for an ordinary single run; records
+// without the fields (older versions) are a single, final attempt.
+export function attemptLabel(rec) {
+  if (!rec) return "";
+  const n = Number.isInteger(rec.attempt) ? rec.attempt : 1;
+  if (rec.finalAttempt === false) return `${n} (retried)`;
+  return n > 1 ? `${n} (final)` : "";
+}
+
 // Read the tail of a file as complete lines. Reads backwards in 64KB chunks,
 // accumulating raw bytes (never decoding a chunk that may split a multi-byte
 // character), and stops once enough newlines were seen for `maxLines` or

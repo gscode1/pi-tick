@@ -15,6 +15,17 @@ function enabledStatus(job) {
   return status === "stale" || status === "overdue" ? status : "scheduled";
 }
 
+// Status of a job with an active run: "running", or for a retry chain
+// (--retries) waiting between two attempts, "retrying 2/4 at HH:MM" (the
+// attempt it will start, of how many at most, and when; local time).
+export function activeStatus(active) {
+  if (active.state !== "retrying") return "running";
+  const d = new Date(active.retryAt);
+  const pad = (n) => String(n).padStart(2, "0");
+  const at = Number.isNaN(d.getTime()) ? "" : ` at ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `retrying ${active.attempt ?? "?"}/${active.maxAttempts ?? "?"}${at}`;
+}
+
 export function cmdList(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
   const flags = parseFlags(argv);
   const wantJson = flags.json === true || flags.json === "true";
@@ -42,13 +53,15 @@ export function cmdList(argv, { stdout = process.stdout, stderr = process.stderr
   const rows = catalog.jobs.map((j) => {
     const active = getActiveRun(j.id);
     const enabled = j.enabled ? "yes" : "no";
-    const status = active ? "running" : (j.enabled ? enabledStatus(j) : (j.onceMissedAt ? "missed" : "disabled"));
+    const status = active ? activeStatus(active) : (j.enabled ? enabledStatus(j) : (j.onceMissedAt ? "missed" : "disabled"));
     const sched = formatSchedule(j.schedule);
     const next = j.enabled ? formatLocal(formatNextFire(j.schedule)) : "--";
     const lastFinished = active ? "--" : (j.lastRun ? formatLocal(j.lastRun.finishedAt) : "never");
     const exit = active ? "--" : (j.lastRun ? String(j.lastRun.exitCode) : "--");
+    // A retry chain counts from its first attempt.
+    const activeSince = active && (active.chainStartedAt || active.startedAt);
     const duration = active
-      ? (active.startedAt ? `${durationSeconds(active.startedAt, new Date().toISOString())}s` : active.durationText || "--")
+      ? (activeSince ? `${durationSeconds(activeSince, new Date().toISOString())}s` : active.durationText || "--")
       : (j.lastRun ? `${durationSeconds(j.lastRun.startedAt, j.lastRun.finishedAt)}s` : "--");
     return [j.id, enabled, status, j.schedule.kind, sched, next, lastFinished, exit, duration];
   });

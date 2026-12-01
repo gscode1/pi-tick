@@ -5,6 +5,7 @@ import { fail } from "../errors.mjs";
 import { findJob, loadCatalog, loadConfig } from "../catalog.mjs";
 import { gitSync, worktreeRoot } from "../worktree.mjs";
 import { validateId } from "../validate.mjs";
+import { retryLine } from "../retry.mjs";
 import { readTail, compareNewestFirst, tailRunLines } from "../format.mjs";
 import {
   listTranscriptFiles, parseTranscriptFilename, findRunRecord,
@@ -91,6 +92,8 @@ export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr
       try { configRoot = loadConfig({ stderr }).worktreeDir; } catch { /* default root */ }
       stdout.write(isolationLine(guarded, configRoot) + "\n");
     }
+    const retries = guarded ? retryLine(guarded) : null;
+    if (retries) stdout.write(retries + "\n");
   }
 
   const files = listTranscriptFiles(id).sort(compareNewestFirst);

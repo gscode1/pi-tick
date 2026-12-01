@@ -6,6 +6,7 @@ import { isAbsolute } from "node:path";
 import { fail } from "./errors.mjs";
 import { GUARD_MAX_TIMEOUT_S } from "./guard.mjs";
 import { ISOLATE_WORKTREE, isGitWorkTree, resolveCommitSync, branchNameIsValid } from "./worktree.mjs";
+import { RETRY_KINDS, parseRetries, parseRetryDelay } from "./retry.mjs";
 
 export const ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const MAX_PROMPT_BYTES = 16 * 1024;
@@ -105,6 +106,23 @@ export function validateIsolation({ isolate, base, worktreeDir, setup, setupTime
     ...(given(setup) ? { setup } : {}),
     ...(timeout !== null ? { setupTimeout: timeout } : {}),
   };
+}
+
+// `--retries N [--retry-delay <dur>]` (issue #62). Returns the job fields to
+// store ({} when retries are off). `kind` is the schedule kind.
+export function validateRetry({ retries, retryDelay, kind }) {
+  const given = (v) => v !== undefined && v !== null;
+  if (!given(retries) && !given(retryDelay)) return {};
+  // Any retry flag on another kind (interval, with or without an offset) is
+  // an error, even `--retries 0`: an interval job's next fire is its retry.
+  if (!RETRY_KINDS.includes(kind)) {
+    fail(`--retries/--retry-delay are only supported for ${RETRY_KINDS.join(", ")} jobs, not ${kind} (an interval job's next fire is its retry)`, 2);
+  }
+  const n = given(retries) ? parseRetries(retries) : 0;
+  if (given(retryDelay) && n === 0) fail(`--retry-delay requires --retries greater than 0`, 2);
+  const delayMs = given(retryDelay) ? parseRetryDelay(retryDelay) : null;
+  if (n === 0) return {};
+  return { retries: n, ...(delayMs !== null ? { retryDelayMs: delayMs } : {}) };
 }
 
 export function validateCwd(cwd) {

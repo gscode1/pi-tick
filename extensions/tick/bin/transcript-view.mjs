@@ -20,7 +20,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { transcriptJobDir } from "./catalog.mjs";
-import { formatLocal, durationSeconds, tailRunLines, transcriptStartMs } from "./format.mjs";
+import { formatLocal, durationSeconds, tailRunLines, transcriptStartMs, attemptLabel } from "./format.mjs";
 
 // Default truncation knobs for the chat-style pretty-printer. These are
 // exposed as constants so tests can reference the same values.
@@ -271,6 +271,8 @@ export function formatRunHeader(file, runRecord, jobId) {
     parts.push(`run ${runRecord.runId.slice(0, 8)}`);
   }
   if (runRecord) {
+    const attempt = attemptLabel(runRecord);
+    if (attempt) parts.push(`attempt ${attempt}`);
     const dur = durationSeconds(runRecord.startedAt, runRecord.finishedAt);
     parts.push(`${dur}s`);
     if (runRecord.tokens) {
