@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
 ### Added
 - `pi-tick add --retries N [--retry-delay <dur>]` (`N` 0–5, delay 1s–1h, default 30s, doubled per retry up to 1h; daily, weekly and once jobs): re-runs a failed attempt inside the same run, but only when it cannot have changed anything — the agent never spawned, or a pi run failed with a fully parsed event stream showing no tool call. Timeouts, kills, signals, guard/setup failures and command jobs that started are never retried. The `--when` guard, `--isolate` worktree and `--setup` run once per chain; `--timeout-ms` is one budget for all attempts and waits. Each attempt gets its own transcript and run record (`chainId`, `attempt`, `finalAttempt`); only the final one updates `lastRun` and fires `--on-complete`. `list` shows `retrying 2/4 at HH:MM` while waiting, `kill` cancels the wait, `log`/`show` label attempts. CLI-only (#62).
 
