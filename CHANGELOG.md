@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Slash-command (RPC) jobs: a rejected prompt (`response` with `success:false`, e.g. no API key) now fails the run with pi's error instead of recording exit 0 (#83).
+- RPC stdin is now closed on `agent_settled` rather than the first `agent_end`, so follow-up work pi queues after a turn is no longer cut off; a final `agent_end` closes it after a 1s grace for pi versions without `agent_settled` (#83).
+- `extension_ui_request` dialogs (select/confirm/input/editor) are answered as cancelled instead of hanging until the wall timeout (#83).
+- A slash prompt with leading whitespace is sent left-trimmed, matching the mode decision, so it invokes the command (#83).
+- The stderr error signature now prefers a line containing "error"/"No API key" over a trailing path line (#83).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
