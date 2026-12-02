@@ -171,6 +171,14 @@ export function loadCatalog() {
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.jobs)) {
     throw new Error(`catalog at ${jobsFile()} is malformed: missing 'jobs' array`);
   }
+  // A catalog written by a newer pi-tick may use fields this code would
+  // silently drop on the next save. Refuse rather than downgrade it.
+  if (typeof parsed.version === "number" && parsed.version > SCHEDULE_VERSION) {
+    throw new PiTickError(
+      `catalog at ${jobsFile()} is version ${parsed.version}, newer than this pi-tick supports (${SCHEDULE_VERSION}); update pi-tick (this may be an older checkout or install)`,
+      1,
+    );
+  }
   return parsed;
 }
 
