@@ -191,6 +191,39 @@ test("extension: session_start syncs the bundled CLI to the stable path", async 
   });
 });
 
+test("extension: session_start notifies when the install is skipped as a downgrade", async () => {
+  await withTempDir(async (dataHome) => {
+    const dataDir = join(dataHome, ".pi", "agent", "tick");
+    const env = setupEnv({ dataDir, plistDir: join(dataHome, "agents") });
+    try {
+      // An installed CLI newer than anything this checkout bundles.
+      const { installBundle } = await import("../extensions/tick/install-bundle.mjs");
+      const seeded = await installBundle({ dataDir, version: "999.0.0" });
+      assert.ok(seeded.ok && seeded.action === "installed", JSON.stringify(seeded));
+
+      const ext = await loadExtension();
+      const fake = makeFakePi();
+      const realHome = process.env.HOME;
+      process.env.HOME = dataHome;
+      process.env.PI_TICK_DATA_DIR = dataDir;
+      try {
+        ext.default(fake as any);
+        const { ctx, notifies } = makeCtx();
+        await fake.handlers.get("session_start")!({ reason: "startup" }, ctx);
+        const n = notifies.find((x) => /not downgrading/.test(x.msg));
+        assert.ok(n, `expected a skipped-install notice, got ${JSON.stringify(notifies)}`);
+        assert.match(n!.msg, /^pi-tick: installed pi-tick 999\.0\.0 is newer/);
+        assert.equal(n!.level, "warning");
+      } finally {
+        process.env.HOME = realHome;
+        delete process.env.PI_TICK_DATA_DIR;
+      }
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
+
 test("extension: session_start is idempotent (no error on re-run)", async () => {
   await withTempDir(async (dataHome) => {
     const dataDir = join(dataHome, ".pi", "agent", "tick");

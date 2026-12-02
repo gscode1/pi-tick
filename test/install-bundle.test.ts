@@ -8,7 +8,7 @@ import {
   appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   readlinkSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { withTempDir, setupEnv, teardownEnv, writeStub, withEnv } from "./_helpers.ts";
 import { installBundle, compareSemver } from "../extensions/tick/install-bundle.mjs";
@@ -154,7 +154,7 @@ test("old flat-layout code is removed; jobs.json, runs.jsonl, logs and runs surv
     mkdirSync(join(data, "worktrees"));
     // Old flat install: the full CLI at pi-tick.mjs plus siblings.
     writeFileSync(join(data, "pi-tick.mjs"), "// old full cli\n");
-    writeFileSync(join(data, "core.mjs"), "// stale\n");
+    writeFileSync(join(data, "core.mjs"), "// never shipped by pi-tick: not ours, kept\n");
     writeFileSync(join(data, "tick-core.mjs"), "// old\n");
     writeFileSync(join(data, "backends", "cron.mjs"), "// old\n");
     writeFileSync(join(data, "jobs.json"), '{"version":1,"jobs":[]}');
@@ -165,7 +165,7 @@ test("old flat-layout code is removed; jobs.json, runs.jsonl, logs and runs surv
 
     const res = await installBundle({ dataDir: data, version: "1.0.0" });
     assert.ok(res.ok && res.action === "installed");
-    assert.ok(!existsSync(join(data, "core.mjs")));
+    assert.ok(existsSync(join(data, "core.mjs")));
     assert.ok(!existsSync(join(data, "tick-core.mjs")));
     assert.ok(!existsSync(join(data, "backends")));
     assert.match(readFileSync(join(data, "pi-tick.mjs"), "utf8"), /stable entry point/);
@@ -176,6 +176,108 @@ test("old flat-layout code is removed; jobs.json, runs.jsonl, logs and runs surv
     assert.equal(readFileSync(join(data, "runs", "job", "t.jsonl"), "utf8"), "t");
     assert.ok(existsSync(join(data, "worktrees")));
     assert.equal(runShim(data, ["list", "--json"]).status, 0);
+  });
+});
+
+// `git ls-tree -r --name-only v0.3.0 extensions/tick/bin` (v0.3.0 was the last
+// release that installed flat), relative to bin/. Pins the real layout so the
+// historical allowlist in install-bundle.mjs can't silently drift from it.
+const V030_FLAT_FILES = [
+  "agents/command.mjs", "agents/index.mjs", "agents/pi.mjs", "argv.mjs",
+  "backend-info.mjs", "backends/cron.mjs", "backends/index.mjs", "backends/launchd.mjs",
+  "bin-resolve.mjs", "callback.mjs", "catalog.mjs", "commands/add.mjs",
+  "commands/config.mjs", "commands/delete.mjs", "commands/disable.mjs",
+  "commands/doctor.mjs", "commands/enable.mjs", "commands/help.mjs", "commands/kill.mjs",
+  "commands/list.mjs", "commands/log.mjs", "commands/run.mjs", "commands/show.mjs",
+  "commands/transcripts.mjs", "display.mjs", "errors.mjs", "format.mjs", "guard.mjs",
+  "paths.mjs", "pi-tick.mjs", "run-registry.mjs", "runner.mjs", "schedule.mjs",
+  "tick-core.mjs", "transcript-view.mjs", "validate.mjs", "worktree.mjs",
+];
+
+function seedFlatLayout(data: string) {
+  for (const rel of [...V030_FLAT_FILES, "schedule-math.mjs"]) {
+    mkdirSync(dirname(join(data, rel)), { recursive: true });
+    writeFileSync(join(data, rel), `// old ${rel}\n`);
+  }
+}
+
+function seedUserFiles(data: string) {
+  for (const d of ["commands", "agents", "backends"]) mkdirSync(join(data, d), { recursive: true });
+  writeFileSync(join(data, "my-callback.mjs"), "// user on-complete script\n");
+  for (const d of ["commands", "agents", "backends"]) writeFileSync(join(data, d, "mine.mjs"), "// user\n");
+  writeFileSync(join(data, "jobs.json"), '{"version":1,"jobs":[]}');
+}
+
+function assertUserFilesKept(data: string) {
+  assert.equal(readFileSync(join(data, "my-callback.mjs"), "utf8"), "// user on-complete script\n");
+  for (const d of ["commands", "agents", "backends"]) {
+    assert.equal(readFileSync(join(data, d, "mine.mjs"), "utf8"), "// user\n");
+  }
+  assert.equal(readFileSync(join(data, "jobs.json"), "utf8"), '{"version":1,"jobs":[]}');
+}
+
+test("flat-layout cleanup removes every v0.3.0 file plus legacy schedule-math, keeps user files", async () => {
+  await withTempDir(async (dir) => {
+    const data = join(dir, "data");
+    seedFlatLayout(data);
+    seedUserFiles(data);
+    // core.mjs never existed in any pi-tick release, so it is not ours.
+    writeFileSync(join(data, "core.mjs"), "// unknown\n");
+    mkdirSync(join(data, "logs"));
+    writeFileSync(join(data, "logs", "x.out.log"), "log");
+
+    const res = await installBundle({ dataDir: data, version: "1.0.0" });
+    assert.ok(res.ok && res.action === "installed", JSON.stringify(res));
+    for (const rel of [...V030_FLAT_FILES.filter((f) => f !== "pi-tick.mjs"), "schedule-math.mjs"]) {
+      assert.ok(!existsSync(join(data, rel)), `${rel} should have been removed`);
+    }
+    assert.match(readFileSync(join(data, "pi-tick.mjs"), "utf8"), /stable entry point/);
+    assertUserFilesKept(data);
+    assert.ok(existsSync(join(data, "core.mjs")));
+    assert.equal(readFileSync(join(data, "logs", "x.out.log"), "utf8"), "log");
+    assert.equal(runShim(data, ["list", "--json"]).status, 0);
+    // Dirs that held only our files are gone; those holding user files stay with just them.
+    for (const d of ["commands", "agents", "backends"]) assert.deepEqual(readdirSync(join(data, d)), ["mine.mjs"]);
+  });
+});
+
+test("flat-layout cleanup drops code dirs that held only pi-tick's files", async () => {
+  await withTempDir(async (dir) => {
+    const data = join(dir, "data");
+    seedFlatLayout(data);
+    await installBundle({ dataDir: data, version: "1.0.0" });
+    for (const d of ["commands", "agents", "backends"]) assert.ok(!existsSync(join(data, d)), d);
+  });
+});
+
+test("an up-to-date re-sync and a later upgrade keep user .mjs files", async () => {
+  await withTempDir(async (dir) => {
+    const data = join(dir, "data");
+    await installBundle({ dataDir: data, version: "1.0.0" });
+    seedUserFiles(data);
+    const res = await installBundle({ dataDir: data, version: "1.0.0" });
+    assert.ok(res.ok && res.action === "unchanged", JSON.stringify(res));
+    assertUserFilesKept(data);
+    const up = await installBundle({ dataDir: data, version: "1.1.0" });
+    assert.ok(up.ok && up.action === "installed");
+    assertUserFilesKept(data);
+  });
+});
+
+test("flat-layout cleanup only unlinks regular files (symlinks and dirs with an owned name survive)", async () => {
+  await withTempDir(async (dir) => {
+    const data = join(dir, "data");
+    mkdirSync(data, { recursive: true });
+    const target = join(dir, "elsewhere.mjs");
+    writeFileSync(target, "// precious\n");
+    symlinkSync(target, join(data, "tick-core.mjs"));
+    mkdirSync(join(data, "format.mjs"));
+    writeFileSync(join(data, "format.mjs", "inner.txt"), "x");
+    const res = await installBundle({ dataDir: data, version: "1.0.0" });
+    assert.ok(res.ok, JSON.stringify(res));
+    assert.ok(lstatSync(join(data, "tick-core.mjs")).isSymbolicLink());
+    assert.equal(readFileSync(target, "utf8"), "// precious\n");
+    assert.ok(existsSync(join(data, "format.mjs", "inner.txt")));
   });
 });
 

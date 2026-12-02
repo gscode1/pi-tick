@@ -17,8 +17,8 @@
 //    installed one is skipped. Same version + different content installs
 //    (dev checkouts); same content is a no-op.
 //  - cleanup: after a switch, version dirs other than the current target and
-//    the one it replaced are deleted, and the old flat layout (top-level
-//    .mjs files, and .mjs files in the code dirs bin/ has such as backends/)
+//    the one it replaced are deleted, and the old flat layout (only
+//    the files pi-tick itself used to install there; user files are kept)
 //    is removed. Data files (jobs.json, runs.jsonl, logs/, runs/, ...) are
 //    never touched.
 //
@@ -228,39 +228,58 @@ function ensureShim(root) {
   return !same;
 }
 
-// Remove the pre-#32 flat layout: top-level *.mjs other than the shim, and
-// .mjs files in the code directories bin/ contains (agents/, backends/,
-// commands/, derived from the bundle), dropping those directories once empty.
-// Data files and directories are left alone.
+// Every relative path pi-tick ever installed flat into the data dir. Before
+// #32 the extension copied the files under extensions/tick/bin/ straight into
+// ~/.pi/agent/tick/ (bin/foo.mjs -> <data>/foo.mjs, bin/agents/x.mjs ->
+// <data>/agents/x.mjs, ...). This is the union of every path that ever existed
+// under extensions/tick/bin/ in git history (all commits and tags up to v0.3.0
+// and the current tree: `git log --all --name-only --format= -- extensions/tick/bin`),
+// minus pi-tick.mjs, which is now the shim and is never removed. The data dir is
+// also where users keep their own files (e.g. an --on-complete script), so the
+// cleanup below deletes only these names plus the current bundle, never "every
+// .mjs". Add a path here only if a past release actually installed it.
+const HISTORICAL_FLAT_FILES = [
+  "agents/command.mjs", "agents/index.mjs", "agents/opencode.mjs", "agents/pi.mjs",
+  "agents/prompt.mjs", "argv.mjs", "backend-info.mjs", "backends/cron.mjs",
+  "backends/index.mjs", "backends/launchd.mjs", "bin-resolve.mjs", "callback.mjs",
+  "catalog.mjs", "commands/add.mjs", "commands/config.mjs", "commands/delete.mjs",
+  "commands/disable.mjs", "commands/doctor.mjs", "commands/enable.mjs", "commands/help.mjs",
+  "commands/kill.mjs", "commands/list.mjs", "commands/log.mjs", "commands/run.mjs",
+  "commands/show.mjs", "commands/transcripts.mjs", "display.mjs", "errors.mjs", "format.mjs",
+  "guard.mjs", "paths.mjs", "retry.mjs", "run-registry.mjs", "runner.mjs",
+  "schedule-math.mjs", "schedule.mjs", "tick-core.mjs", "transcript-view.mjs",
+  "validate.mjs", "worktree.mjs",
+];
+
+// Remove the pre-#32 flat layout: exactly the files pi-tick itself installed
+// there (HISTORICAL_FLAT_FILES plus the current bundle's `files`), and only if
+// they are regular files. Code directories are dropped when that leaves them
+// empty. Everything else (data files, user scripts, unknown .mjs, symlinks)
+// is left alone, as is the shim pi-tick.mjs.
 function removeFlatLayout(root, files) {
+  const ours = new Set([...HISTORICAL_FLAT_FILES, ...files]);
+  ours.delete("pi-tick.mjs");
   const removed = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (entry.isFile() && entry.name.endsWith(".mjs") && entry.name !== "pi-tick.mjs") {
-      try { unlinkSync(join(root, entry.name)); removed.push(entry.name); } catch { /* */ }
-    }
-  }
-  const codeDirs = new Set(files.filter((f) => f.includes("/")).map((f) => f.split("/")[0]));
-  for (const d of codeDirs) {
-    const dir = join(root, d);
+  const dirs = new Set();
+  for (const rel of ours) {
+    const full = join(root, ...rel.split("/"));
     let st;
-    try { st = lstatSync(dir); } catch { continue; }
-    if (!st.isDirectory()) continue;
-    removeMjsTree(dir, `${d}/`, removed);
-    try { rmdirSync(dir); } catch { /* not empty: holds something that isn't ours */ }
+    try { st = lstatSync(full); } catch { continue; }
+    if (!st.isFile()) continue;
+    try { unlinkSync(full); removed.push(rel); } catch { /* */ }
+  }
+  for (const rel of ours) {
+    const i = rel.lastIndexOf("/");
+    if (i > 0) dirs.add(rel.slice(0, i));
+  }
+  // Deepest first; rmdir only succeeds on empty directories.
+  for (const d of [...dirs].sort((a, b) => b.length - a.length)) {
+    const dir = join(root, ...d.split("/"));
+    try {
+      if (lstatSync(dir).isDirectory()) rmdirSync(dir);
+    } catch { /* missing, or holds something that isn't ours */ }
   }
   return removed;
-}
-
-function removeMjsTree(dir, prefix, removed) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      removeMjsTree(full, `${prefix}${entry.name}/`, removed);
-      try { rmdirSync(full); } catch { /* */ }
-    } else if (entry.isFile() && entry.name.endsWith(".mjs")) {
-      try { unlinkSync(full); removed.push(prefix + entry.name); } catch { /* */ }
-    }
-  }
 }
 
 // Delete version dirs other than the current target and the one it replaced
