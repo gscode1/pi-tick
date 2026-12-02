@@ -205,21 +205,33 @@ export async function finalizeWorktree(job, { dir, baseSha, runId, reason, exclu
     result.keep = result.branch === null;
   };
   try {
+    // Runs a git index command; retries once after clearing a stale index.lock.
+    const indexGit = async (args, input) => {
+      let r = await gitAsync([...NO_HOOKS, ...args], { cwd: dir, input });
+      if (!r.ok && /index\.lock/.test(r.stderr)) {
+        // The agent was killed mid-git: its lock is stale (its process group is gone).
+        const gd = await gitAsync(["rev-parse", "--absolute-git-dir"], { cwd: dir });
+        if (gd.ok) {
+          try { rmSync(join(gd.stdout.trim(), "index.lock"), { force: true }); } catch { /* best effort */ }
+          r = await gitAsync([...NO_HOOKS, ...args], { cwd: dir, input });
+        }
+      }
+      return r;
+    };
     const addArgs = ["add", "-A"];
     let input;
     if (excludes.length > 0) {
+      // The agent may have staged setup-created files itself (git add -A):
+      // unstage them first, then keep them out of our own add.
+      const un = await indexGit(
+        ["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        excludes.map((p) => `:(literal)${p}`).join("\0") + "\0",
+      );
+      if (!un.ok) return (fail("git reset failed", un), result);
       addArgs.push("--pathspec-from-file=-", "--pathspec-file-nul");
       input = [".", ...excludes.map((p) => `:(exclude,literal)${p}`)].join("\0") + "\0";
     }
-    let add = await gitAsync([...NO_HOOKS, ...addArgs], { cwd: dir, input });
-    if (!add.ok && /index\.lock/.test(add.stderr)) {
-      // The agent was killed mid-git: its lock is stale (its process group is gone).
-      const gd = await gitAsync(["rev-parse", "--absolute-git-dir"], { cwd: dir });
-      if (gd.ok) {
-        try { rmSync(join(gd.stdout.trim(), "index.lock"), { force: true }); } catch { /* best effort */ }
-        add = await gitAsync([...NO_HOOKS, ...addArgs], { cwd: dir, input });
-      }
-    }
+    const add = await indexGit(addArgs, input);
     if (!add.ok) return (fail("git add failed", add), result);
 
     const staged = await gitAsync(["diff", "--cached", "--quiet"], { cwd: dir });

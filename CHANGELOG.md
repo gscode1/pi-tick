@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `--isolate worktree`: files created by `--setup` (e.g. a copied `.env`) are now unstaged before the run's commit, so they stay out of the branch even when the agent staged them itself with `git add -A` (#84).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
