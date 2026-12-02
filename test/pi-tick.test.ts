@@ -2749,15 +2749,15 @@ test("CLI delivers >64KiB of stdout intact to a slow pipe reader (#88)", async (
     try {
       await withEnv(env, () => seedBigCatalog(dir));
       const cliPath = new URL("../extensions/tick/bin/pi-tick.mjs", import.meta.url).pathname;
-      const child = spawn(process.execPath, [cliPath, "list", "--json"], {
-        env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "inherit"],
+      // The CLI writes into a real OS pipe whose reader (`cat`) only starts
+      // after a delay, like `pi-tick list --json | (sleep 1; jq)`.
+      const child = spawn("/bin/sh", ["-c", '"$PT_NODE" "$PT_CLI" list --json | (sleep 1; cat)'], {
+        env: { ...process.env, ...env, PT_NODE: process.execPath, PT_CLI: cliPath },
+        stdio: ["ignore", "pipe", "inherit"],
       });
-      child.stdout.pause();
       const chunks: Buffer[] = [];
-      const exited = new Promise<number | null>((r) => child.on("close", r));
-      await new Promise((r) => setTimeout(r, 800)); // reader starts late
       child.stdout.on("data", (c) => chunks.push(c));
-      child.stdout.resume();
+      const exited = new Promise<number | null>((r) => child.on("close", r));
       const code = await exited;
       const out = Buffer.concat(chunks).toString("utf8");
       assert.equal(code, 0);
