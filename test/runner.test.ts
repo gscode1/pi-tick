@@ -40,7 +40,7 @@ function createMockChild() {
 function getDefaultOptions() {
   return {
     nodePath: "/usr/bin/node",
-    piPath: "/usr/bin/pi",
+    executable: "/usr/bin/pi",
     transcriptsDir: join(tempDir, "transcripts"),
     logsDir: join(tempDir, "logs"),
     envPath: "/usr/bin",
@@ -106,6 +106,29 @@ test("runJob - an errored message followed by a successful one stays a success",
   assert.equal(res.exitCode, 0);
   assert.equal(res.error, null);
   assert.equal(res.finalTextPreview, "OK");
+});
+
+test("runJob - usage maps input/output or inputTokens/outputTokens to record.tokens; absent usage records none", async () => {
+  const run = async (usage) => {
+    return runJob(defaultJob, "external", {
+      ...getDefaultOptions(),
+      spawnFn: () => {
+        const child = createMockChild();
+        setTimeout(() => {
+          const message = { role: "assistant", content: [], stopReason: "stop", ...(usage ? { usage } : {}) };
+          child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "message_end", message }) + "\n"));
+          child.emit("close", 0, null);
+        }, 10);
+        return child;
+      },
+    });
+  };
+  assert.deepEqual((await run({ input: 11, output: 22 })).tokens, { input: 11, output: 22 });
+  assert.deepEqual((await run({ inputTokens: 33, outputTokens: 44 })).tokens, { input: 33, output: 44 });
+  // `input` wins when truthy; a zero falls through to the alternative name.
+  assert.deepEqual((await run({ input: 0, inputTokens: 5, output: 0, outputTokens: 6 })).tokens, { input: 5, output: 6 });
+  assert.deepEqual((await run({ cacheRead: 1 })).tokens, { input: 0, output: 0 });
+  assert.equal((await run(null)).tokens, undefined);
 });
 
 // Issue #55 — cmdAdd now stores `null` (not an evaluated default) for
@@ -402,7 +425,7 @@ console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", 
     const result = await runJob({ ...defaultJob, id: kind, prompt, cwd: dir }, "manual", {
       ...getDefaultOptions(),
       nodePath: process.execPath, // A real Node must not parse a shell/native launcher.
-      piPath,
+      executable: piPath,
       envPath: `${dirname(process.execPath)}:/usr/bin:/bin`,
     });
     assert.equal(result.exitCode, 0, result.error ?? "launcher failed");
@@ -422,7 +445,7 @@ test("runJob records permission failure without interpreting a nonexecutable lau
   writeFileSync(piPath, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
   chmodSync(piPath, 0o644);
   const result = await runJob({ ...defaultJob, id: "nonexecutable" }, "manual", {
-    ...getDefaultOptions(), nodePath: process.execPath, piPath,
+    ...getDefaultOptions(), nodePath: process.execPath, executable: piPath,
   });
   assert.equal(result.reason, "spawn_error");
   assert.match(result.error, /EACCES/);
@@ -440,7 +463,7 @@ test("runJob never arms a timer above 2^31-1 ms (legacy 4294967295 catalog value
   const res = await runJob(
     { ...defaultJob, id: "legacy-limits", timeoutMs: 4294967295, idleTimeoutMs: 4294967295, killGraceMs: 4294967295 },
     "manual",
-    { ...getDefaultOptions(), piPath, envPath: "/usr/bin:/bin" },
+    { ...getDefaultOptions(), executable: piPath, envPath: "/usr/bin:/bin" },
   );
   assert.equal(res.reason, "exit_code", res.error ?? "");
   assert.equal(res.exitCode, 0);
@@ -452,7 +475,7 @@ test("runJob survives EPIPE on stdin for slash-command jobs", async () => {
     const res = await runJob(
       { ...defaultJob, id: `epipe-${i}`, prompt: "/cmd x" },
       "manual",
-      { ...getDefaultOptions(), piPath, envPath: "/usr/bin:/bin" },
+      { ...getDefaultOptions(), executable: piPath, envPath: "/usr/bin:/bin" },
     );
     assert.equal(res.exitCode, 0, res.error ?? "");
     assert.equal(res.reason, "exit_code");
@@ -463,7 +486,7 @@ test("runJob parses a final stdout line without a trailing newline", async () =>
   const line = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "boom" } });
   const piPath = writeShStub("nonl-pi", `printf '%s' '${line}'\nexit 0`);
   const res = await runJob({ ...defaultJob, id: "no-trailing-nl" }, "manual", {
-    ...getDefaultOptions(), piPath, envPath: "/usr/bin:/bin",
+    ...getDefaultOptions(), executable: piPath, envPath: "/usr/bin:/bin",
   });
   assert.equal(res.reason, "model_error");
 });

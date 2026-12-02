@@ -120,11 +120,11 @@ export async function cmdRun(argv, { stdout = process.stdout, stderr = process.s
   let adapter;
   try { adapter = agentAdapter(job.agent); }
   catch (err) { stderr.write(`pi-tick: ${err.message}\n`); return 7; }
-  const piBinary = adapter.resolve(job);
-  if (!piBinary || !existsSync(piBinary)) {
-    stderr.write(adapter.id === "pi"
-      ? `pi-tick: could not resolve 'pi' binary; set job.piPath or install pi\n`
-      : `pi-tick: could not resolve '${piBinary}' for agent ${adapter.id}\n`);
+  const agentBinary = adapter.resolve(job);
+  if (!agentBinary || !existsSync(agentBinary)) {
+    stderr.write(adapter.binaryName
+      ? `pi-tick: could not resolve '${adapter.binaryName}' binary; ${adapter.pinPath ? "set job.piPath or " : ""}install ${adapter.binaryName}\n`
+      : `pi-tick: could not resolve '${agentBinary}' for agent ${adapter.id}\n`);
     return 7;
   }
 
@@ -174,7 +174,7 @@ export async function cmdRun(argv, { stdout = process.stdout, stderr = process.s
 
   const result = await runJob(job, trigger, {
     nodePath: nodeBinary,
-    piPath: piBinary,
+    executable: agentBinary,
     transcriptsDir: transcriptsDir(),
     logsDir: logsDir(),
     envPath: augmentedPath(),

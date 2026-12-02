@@ -16,7 +16,7 @@ function setup(id: string) {
   process.env.PI_TICK_DATA_DIR = dir;
   const logsDir = join(dir, "logs");
   mkdirSync(logsDir, { recursive: true });
-  return { dir, logsDir, options: { piPath: "/nonexistent/pi", transcriptsDir: join(dir, "runs"), logsDir, stderr: quiet } };
+  return { dir, logsDir, options: { transcriptsDir: join(dir, "runs"), logsDir, stderr: quiet } };
 }
 
 function script(dir: string, name: string, body: string) {

@@ -15,9 +15,8 @@ import { retryPolicy, retryDelayFor, attemptRetryable } from "./retry.mjs";
 import { runsFile, JOB_LOG_FILES } from "./paths.mjs";
 import { transcriptStartMs } from "./format.mjs";
 import { agentAdapter } from "./agents/index.mjs";
-import { isTaskflowPrompt } from "./agents/pi.mjs";
 import { runCallback } from "./callback.mjs";
-import { runGuard, substituteWhenStdout } from "./guard.mjs";
+import { runGuard } from "./guard.mjs";
 import {
   ISOLATE_WORKTREE, worktreeRoot, worktreeRootCandidates, setupTimeoutSeconds, WORKTREE_RETENTION_DAYS,
   createWorktree, snapshotUntracked, finalizeWorktree, removeWorktree, cleanupWorktreeLeftovers,
@@ -272,8 +271,8 @@ function decodeWithCap(chunk, decoder, budget, maxOutputBytes) {
 function buildRunRecord({
   runId, jobId, triggerKind, startedAt, finishedAt,
   code, signal, spawnErr, killReason, transcriptWriteError,
-  stderrBuf, finalText, finalError, effectiveModel, lastUsage,
-  transcriptPath, transcriptBytes, agent = "pi", taskflow = false,
+  stderrBuf, finalText, finalError, effectiveModel,
+  transcriptPath, transcriptBytes, agent = "pi", taskflow = false, usage = null, errorFromFinalText = false,
 }) {
   let exitCode = typeof code === "number" ? code : 1;
   let error = null;
@@ -304,9 +303,9 @@ function buildRunRecord({
     reason = "model_error";
     error = finalError.slice(0, 200);
   } else if (exitCode === 0) {
-    // Taskflow failures are reported in pi's final text; a command job's
-    // stdout is the script's own business.
-    const taskflowFailure = agent === "pi" && taskflow ? extractTaskflowFailure(finalText) : null;
+    // Taskflow failures are reported in the agent's final text (adapter.classify
+    // says which jobs are taskflows).
+    const taskflowFailure = taskflow ? extractTaskflowFailure(finalText) : null;
     if (taskflowFailure) {
       exitCode = 1;
       reason = "taskflow_failed";
@@ -318,7 +317,7 @@ function buildRunRecord({
     reason = "exit_code";
     const sig = extractStderrSignature(stderrBuf);
     // Command jobs often report failures on stdout; fall back to its last line.
-    const fallback = stderrBuf.trim().split("\n").pop() || (agent === "command" ? finalText : "") || "";
+    const fallback = stderrBuf.trim().split("\n").pop() || (errorFromFinalText ? finalText : "") || "";
     error = (sig || fallback).slice(0, 200) || null;
   }
 
@@ -326,11 +325,7 @@ function buildRunRecord({
     runId, jobId, triggerKind, startedAt, finishedAt, exitCode, reason, error, model: effectiveModel,
   };
   if (agent !== "pi") record.agent = agent;
-  if (lastUsage) {
-    const inp = lastUsage.input || lastUsage.inputTokens || 0;
-    const outp = lastUsage.output || lastUsage.outputTokens || 0;
-    record.tokens = { input: inp, output: outp };
-  }
+  if (usage) record.tokens = { input: usage.input, output: usage.output };
   if (transcriptPath) {
     record.transcriptPath = transcriptPath;
     if (transcriptBytes != null) record.transcriptBytes = transcriptBytes;
@@ -693,7 +688,7 @@ const newRunId = () => randomBytes(4).toString("hex");
 export const RETRY_POLL_MS = 500;
 
 async function runJobInner(job, trigger, options) {
-  const { piPath, logsDir, stderr = process.stderr, envPath, defaultModel } = options;
+  const { logsDir, stderr = process.stderr, envPath, defaultModel } = options;
 
   const adapter = agentAdapter(job.agent);
   const startedAt = new Date().toISOString();
@@ -723,16 +718,14 @@ async function runJobInner(job, trigger, options) {
     whenStdout = phase.stdout;
   }
   if (whenStdout !== null) env.PI_TICK_WHEN_STDOUT = whenStdout;
-  // pi prompts get {{when.stdout}} filled in (empty without a guard). Command
-  // jobs run the prompt as shell text, so there it is only in the env var.
-  // The run mode (slash command / taskflow) is classified from the original
-  // job.prompt; the substituted text is only what gets sent.
-  const promptText = adapter.id === "pi" ? substituteWhenStdout(job.prompt, whenStdout ?? "") : job.prompt;
-
-  const { isSlashCommand, args, effectiveModel } = adapter.plan(job, { defaultModel, promptText });
-  const isTaskflow = adapter.id === "pi" && isTaskflowPrompt(job.prompt);
-  // piPath is the pi binary; other adapters name their own executable.
-  const executable = adapter.id === "pi" ? piPath : adapter.resolve(job);
+  // The adapter decides how the prompt is built and delivered ({{when.stdout}}
+  // substitution included) and what run mode it is in; see agents/index.mjs.
+  const plan = adapter.plan(job, { defaultModel, whenStdout: whenStdout ?? "" });
+  const { taskflow: isTaskflow } = adapter.classify(job);
+  const { effectiveModel } = plan;
+  // options.executable is the agent's binary as `run` resolved it; direct
+  // callers may omit it.
+  const executable = options.executable ?? adapter.resolve(job);
 
   // --isolate worktree: after the guard (a skipped run costs nothing), a
   // fresh detached worktree of --base plus the optional --setup command. The
@@ -789,8 +782,8 @@ async function runJobInner(job, trigger, options) {
   const cancelReason = () => (chain.terminated ? "terminated" : readKillRequest(job.id, chainId) !== null ? "killed" : null);
 
   const ctx = {
-    job, adapter, chainId, triggerKind, env, runCwd, executable, args, isSlashCommand, effectiveModel, isTaskflow,
-    promptText, options, chain, maxAttempts, pidStart, chainStartedAt: startedAt,
+    job, adapter, chainId, triggerKind, env: adapter.env(env), runCwd, executable, plan, effectiveModel, isTaskflow,
+    options, chain, maxAttempts, pidStart, chainStartedAt: startedAt,
   };
 
   try {
@@ -810,7 +803,7 @@ async function runJobInner(job, trigger, options) {
       // slot is moved to `retrying` BEFORE the attempt is recorded as
       // non-final, with an owner-checked rewrite: it is never free in between.
       let next = null;
-      if (att.attempt < maxAttempts && attemptRetryable(out.record, out.facts, adapter.id) && cancelReason() === null) {
+      if (att.attempt < maxAttempts && attemptRetryable(out.record, out.facts) && cancelReason() === null) {
         const retryAt = now() + retryDelayFor(policy, att.attempt);
         if (deadline === null || retryAt < deadline) next = { runId: newRunId(), attempt: att.attempt + 1, retryAt };
       }
@@ -884,8 +877,8 @@ async function runJobInner(job, trigger, options) {
 // rejects. `wallMs` is what is left of the chain's --timeout-ms (0 = no limit).
 function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
   const {
-    job, adapter, chainId, triggerKind, env, runCwd, executable, args, isSlashCommand, effectiveModel, isTaskflow,
-    promptText, options, chain, maxAttempts, pidStart, chainStartedAt,
+    job, adapter, chainId, triggerKind, env, runCwd, executable, plan, effectiveModel, isTaskflow,
+    options, chain, maxAttempts, pidStart, chainStartedAt,
   } = ctx;
   const { transcriptsDir, spawnFn = spawn, stderr = process.stderr } = options;
   const drainMs = Number.isFinite(options.drainMs) ? options.drainMs : STREAM_DRAIN_MS;
@@ -911,9 +904,9 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
   let child;
   try {
     // Execute Pi directly so the OS handles shell wrappers, shebangs, and binaries.
-    child = spawnFn(executable, args, {
+    child = spawnFn(executable, plan.args, {
       cwd: runCwd,
-      stdio: [isSlashCommand ? "pipe" : "ignore", "pipe", "pipe"],
+      stdio: [plan.stdin === "ignore" ? "ignore" : "pipe", "pipe", "pipe"],
       env,
       // detached makes the child its own process-group leader, so /tick
       // kill (issue #47) can signal -child.pid to reach every descendant
@@ -930,12 +923,13 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
       const record = buildRunRecord({
         runId, jobId: job.id, triggerKind, startedAt, finishedAt,
         spawnErr: err, stderrBuf: "", finalText: "", effectiveModel, agent: adapter.id,
+        errorFromFinalText: adapter.errorFallbackFromFinalText,
         transcriptPath: existingTranscriptPath, transcriptBytes,
       });
       Object.assign(record, chainFields);
       return {
         record, transcriptPath: existingTranscriptPath, transcriptBytes,
-        facts: { spawned: false, toolEvidence: false, parseComplete: true, forcedDrain: false, transcriptError: !!transcriptWriteError, slashCommand: isSlashCommand },
+        facts: { spawned: false, toolEvidence: false, parseComplete: true, forcedDrain: false, transcriptError: !!transcriptWriteError, retryAllowed: false },
       };
     })();
   }
@@ -971,10 +965,11 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
       stderrBuf = (stderrBuf + `stdin error: ${err && err.message}\n`).slice(-16384);
     });
   }
-  const rpc = adapter.lifecycle({ isSlashCommand, child });
-  // Keep RPC stdin open until the assistant turn finishes (see
+  const rpc = adapter.lifecycle(plan, child);
+  // The lifecycle owns stdin: it writes the prompt (and, depending on
+  // plan.stdin, closes stdin or keeps it open until the turn finishes; see
   // createRpcLifecycle in agents/pi.mjs for why).
-  rpc.writePrompt(promptText);
+  rpc.writePrompt(plan.prompt);
 
   // Issue #48 — trigger is always passed explicitly by callers now (cmdRun
   // reads --manual, not process.env). "external" only covers direct
@@ -992,12 +987,14 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
   const maxOutputBytes = Number.isFinite(job.maxOutputBytes) ? job.maxOutputBytes : RUNTIME_DEFAULTS.maxOutputBytes;
 
   // A line past MAX_LINE_CHARS can't be parsed within bounded memory: drop it,
-  // but an agent_end (the end-of-turn marker) is recognised from its head so
-  // RPC stdin still gets closed instead of the job hanging to the wall timeout.
+  // but the adapter may still recognise something that matters from its head
+  // (pi: the agent_end end-of-turn marker, so RPC stdin gets closed instead of
+  // the job hanging to the wall timeout).
   // Starts mid-line when called from the streaming path; the rest of the line
   // is skipped until its newline (lineOverflow).
   const noteOverflow = (head) => {
-    if (/^\s*\{\s*"type"\s*:\s*"agent_end"/.test(head.slice(0, 256))) rpc.handleLine('{"type":"agent_end"}');
+    const synthetic = adapter.onOversizedLine(head);
+    if (synthetic) rpc.handleLine(synthetic);
     lineOverflow = true;
     droppedLine = true;
     lineBuf = "";
@@ -1108,8 +1105,10 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
       const record = buildRunRecord({
         runId, jobId: job.id, triggerKind, startedAt, finishedAt,
         code, signal, spawnErr, killReason, transcriptWriteError,
-        stderrBuf, finalText: rpc.getFinalText(), finalError: rpc.getFinalError(), effectiveModel, lastUsage: rpc.getLastUsage(),
+        stderrBuf, finalText: rpc.getFinalText(), finalError: rpc.getFinalError(), effectiveModel,
+        usage: adapter.usage(rpc.getLastUsage()),
         transcriptPath, transcriptBytes, agent: adapter.id, taskflow: isTaskflow,
+        errorFromFinalText: adapter.errorFallbackFromFinalText,
       });
       Object.assign(record, chainFields);
 
@@ -1122,7 +1121,7 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
           parseComplete: seen.parseComplete && !droppedLine,
           forcedDrain: forced,
           transcriptError: !!transcriptWriteError,
-          slashCommand: isSlashCommand,
+          retryAllowed: seen.retryAllowed === true,
         },
       });
     };

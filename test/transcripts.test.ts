@@ -777,6 +777,47 @@ test("cmdShow --tail N limits the view to the last N assistant turns", async () 
   });
 });
 
+test("cmdShow --tail N counts assistant message_end turns; the prompt is kept only when within 4 events before the turn", async () => {
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      const u = (t: string) => `{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"${t}"}]}}`;
+      const a = (t: string) => `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"${t}"}]}}`;
+      const tool = (t: string) => `{"type":"message_end","message":{"role":"toolResult","content":[{"type":"text","text":"${t}"}]}}`;
+      const start = '{"type":"message_start","message":{"role":"assistant","content":[]}}';
+      await withEnv(env, () => {
+        const d = transcriptJobDir("gap");
+        mkdirSync(d, { recursive: true, mode: 0o700 });
+        // Turn 2's prompt sits 6 events before its answer (outside the 4-event
+        // look-back); turn 3's sits 2 events before.
+        const lines = [
+          u("prompt1"), a("answer1"),
+          u("prompt2"), tool("r1"), tool("r2"), tool("r3"), tool("r4"), tool("r5"), a("answer2"),
+          u("prompt3"), start, a("answer3"),
+        ];
+        writeFileSync(join(d, "g_abcd1234.jsonl"), lines.join("\n") + "\n", "utf8");
+      });
+      const show = (n: string) => captureStdout(({ stdout, stderr }) => withEnv(env, () => cmdShow(["gap", "--tail", n, "--no-meta"], { stdout, stderr })));
+      const one = await show("1");
+      assert.match(one, /answer3/);
+      assert.match(one, /prompt3/);
+      assert.doesNotMatch(one, /answer2/);
+      const two = await show("2");
+      assert.match(two, /answer2/);
+      assert.match(two, /answer3/);
+      assert.doesNotMatch(two, /prompt2/, "prompt too far before the turn is not pulled in");
+      assert.doesNotMatch(two, /r1|answer1|prompt1/);
+      // N at or above the number of turns shows everything.
+      const three = await show("3");
+      assert.match(three, /prompt1/);
+      assert.match(three, /answer1/);
+      assert.match(await show("9"), /prompt1/);
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
+
 test("cmdShow --tail 0 returns the full transcript", async () => {
   await withTempDir(async (dir) => {
     const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });

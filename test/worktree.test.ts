@@ -60,7 +60,7 @@ function setup() {
   const repo = makeRepo();
   const logsDir = join(dir, "logs");
   mkdirSync(logsDir, { recursive: true });
-  const options: any = { piPath: "/nonexistent/pi", transcriptsDir: join(dir, "runs"), logsDir, stderr: quiet };
+  const options: any = { transcriptsDir: join(dir, "runs"), logsDir, stderr: quiet };
   return { dir, repo, logsDir, options };
 }
 

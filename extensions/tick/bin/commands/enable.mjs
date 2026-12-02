@@ -70,11 +70,14 @@ export async function cmdEnableInternal(id, { skipCatalogExistsCheck = false, st
     fail(`could not resolve 'node' on PATH; install Node.js or set up ~/.local/bin`, 1);
   }
   const adapter = agentAdapter(preJob.agent);
-  // Command jobs run /bin/sh and need no pi binary.
-  const piPath = adapter.id === "pi" ? adapter.resolve({}) : null;
-  if (adapter.id === "pi" && !piPath) {
-    fail(`could not resolve 'pi' on PATH; install pi via 'npm i -g @earendil-works/pi-coding-agent' or symlink it into ~/.local/bin`, 1);
+  // Command jobs run /bin/sh and need no agent binary.
+  const agentPath = adapter.binaryName ? adapter.resolve({}) : null;
+  if (adapter.binaryName && !agentPath) {
+    fail(`could not resolve '${adapter.binaryName}' on PATH; ${adapter.binaryHint}`, 1);
   }
+  // Only a pinPath adapter stores its binary in the job (`piPath`); the others
+  // resolve theirs from PATH at run time.
+  const piPath = adapter.pinPath ? agentPath : null;
 
   mkdirSync(logsDir(), { recursive: true, mode: 0o700 });
 
