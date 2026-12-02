@@ -273,6 +273,7 @@ function buildRunRecord({
   code, signal, spawnErr, killReason, transcriptWriteError,
   stderrBuf, finalText, finalError, effectiveModel,
   transcriptPath, transcriptBytes, agent = "pi", taskflow = false, usage = null, errorFromFinalText = false,
+  finalErrorAuthoritative = false,
 }) {
   let exitCode = typeof code === "number" ? code : 1;
   let error = null;
@@ -313,6 +314,11 @@ function buildRunRecord({
     } else {
       reason = "exit_code";
     }
+  } else if (finalErrorAuthoritative && finalError) {
+    // The agent's own outcome report (claude's result event) says why it
+    // failed; its stderr holds only diagnostics.
+    reason = "model_error";
+    error = finalError.slice(0, 200);
   } else {
     reason = "exit_code";
     const sig = extractStderrSignature(stderrBuf);
@@ -326,6 +332,7 @@ function buildRunRecord({
   };
   if (agent !== "pi") record.agent = agent;
   if (usage) record.tokens = { input: usage.input, output: usage.output };
+  if (usage && Number.isFinite(usage.cost)) record.costUsd = usage.cost;
   if (transcriptPath) {
     record.transcriptPath = transcriptPath;
     if (transcriptBytes != null) record.transcriptBytes = transcriptBytes;
@@ -375,6 +382,7 @@ async function updateLastRunAndPrune(jobId, record, { transcriptPath, finishedAt
           };
           if (transcriptPath) j.lastRun.transcriptPath = transcriptPath;
           if (record.tokens) j.lastRun.tokens = record.tokens;
+          if (record.costUsd != null) j.lastRun.costUsd = record.costUsd;
           if (record.agent) j.lastRun.agent = record.agent;
           if (record.branch) j.lastRun.branch = record.branch;
           // Only a retry chain's final record gets here; say which attempt it was.
@@ -457,6 +465,7 @@ async function finishRun(job, record, { ownerId, iso = null, transcriptPath = nu
     exitCode: record.exitCode, reason: record.reason, error: record.error,
     startedAt: record.startedAt, finishedAt: record.finishedAt, runId: record.runId,
     transcriptPath, transcriptBytes, tokens: record.tokens, finalTextPreview: record.finalTextPreview,
+    ...(record.costUsd != null ? { costUsd: record.costUsd } : {}),
     ...(record.chainId ? { attempt: record.attempt } : {}),
     ...(record.isolate ? { branch: record.branch ?? null, diffstat: record.diffstat ?? null } : {}),
   }, callback ? callback(record) : Promise.resolve(null));
@@ -1109,6 +1118,7 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
         usage: adapter.usage(rpc.getLastUsage()),
         transcriptPath, transcriptBytes, agent: adapter.id, taskflow: isTaskflow,
         errorFromFinalText: adapter.errorFallbackFromFinalText,
+        finalErrorAuthoritative: typeof rpc.finalErrorIsAuthoritative === "function" && rpc.finalErrorIsAuthoritative(),
       });
       Object.assign(record, chainFields);
 

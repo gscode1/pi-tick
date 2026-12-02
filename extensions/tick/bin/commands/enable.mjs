@@ -7,6 +7,7 @@ import { stableCliPath, logsDir } from "../paths.mjs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
 import { resolveNodePath, augmentedPath } from "../bin-resolve.mjs";
+import { dirname } from "node:path";
 import { agentAdapter } from "../agents/index.mjs";
 import { activeBackend } from "../backend-info.mjs";
 import { KIND_ONCE, validateOnceAt } from "../schedule.mjs";
@@ -92,7 +93,8 @@ export async function cmdEnableInternal(id, { skipCatalogExistsCheck = false, st
     // Bake a robust PATH into the plist so the launchd-spawned job (and the
     // `forge`→tea/gh tools it shells out to) resolve, not just the interactive
     // shell. Computed at enable time when process.env.PATH is rich.
-    envPath: augmentedPath(),
+    // The agent's own dir too (claude resolves from PATH at run time).
+    envPath: augmentedPath(process.env.PATH || "", { extraDirs: agentPath ? [dirname(agentPath)] : [] }),
     envVars: schedulerEnvVars(),
   });
 

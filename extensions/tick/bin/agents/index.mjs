@@ -36,7 +36,11 @@
 //                   adapter that reports retryAllowed may be retried (see
 //                   retry.mjs); toolEvidence/parseComplete say whether a side
 //                   effect can be ruled out.
-//   usage(raw)      maps getLastUsage() to { input, output, cost? } or null.
+//                   Optional: finalErrorIsAuthoritative() -> true when
+//                   getFinalError() is the run's error even on a non-zero
+//                   exit (it then wins over stderr; claude's result event).
+//   usage(raw)      maps getLastUsage() to { input, output, cost? } or null;
+//                   `cost` (USD) is recorded as the run record's costUsd.
 //   onOversizedLine(head)
 //                   a stdout line past the size cap was dropped unparsed;
 //                   returns a line for handleLine() when its head still says
@@ -45,9 +49,10 @@
 //                   the text `pi-tick show` prints: `events` are the parsed
 //                   JSON lines, `lines` all non-empty raw lines.
 import { existsSync } from "node:fs";
-import { resolvePiPath } from "../bin-resolve.mjs";
+import { resolvePiPath, resolveAgentBinary } from "../bin-resolve.mjs";
 import * as pi from "./pi.mjs";
 import * as command from "./command.mjs";
+import * as claude from "./claude.mjs";
 
 const adapters = {
   pi: {
@@ -82,12 +87,28 @@ const adapters = {
     onOversizedLine: command.onOversizedLine,
     renderTranscript: command.renderTranscript,
   },
+  claude: {
+    id: "claude",
+    binaryName: "claude",
+    binaryHint: "install Claude Code (https://docs.anthropic.com/en/docs/claude-code) so 'claude' is on PATH (e.g. ~/.local/bin/claude)",
+    pinPath: false,
+    supportsModel: true,
+    errorFallbackFromFinalText: false,
+    resolve: () => resolveAgentBinary("claude"),
+    env: claude.env,
+    plan: claude.plan,
+    classify: claude.classify,
+    lifecycle: claude.createLifecycle,
+    usage: claude.usage,
+    onOversizedLine: claude.onOversizedLine,
+    renderTranscript: claude.renderTranscript,
+  },
 };
 
 export const AGENT_IDS = Object.keys(adapters);
 
 export function agentAdapter(id = "pi") {
   const adapter = adapters[id ?? "pi"];
-  if (!adapter) throw new Error(`unknown agent: ${id}; expected ${AGENT_IDS.join(" or ")}`);
+  if (!adapter) throw new Error(`unknown agent: ${id}; expected ${AGENT_IDS.join(", ")}`);
   return adapter;
 }

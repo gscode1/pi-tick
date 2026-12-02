@@ -105,8 +105,8 @@ Flags for `add`:
 - `--at ISO-8601` — for `once`; absolute future timestamp with `:00` seconds (an optional `.000` is accepted; other fractional seconds are not)
 - `--time HH:MM` — for `daily` and `weekly` (24h)
 - `--days mon,wed,fri` — for `weekly` (comma-separated, case-insensitive)
-- `--model <id>` — optional, passed to `pi` as `--model` (rejected for command jobs)
-- `--agent pi|command` — optional, default `pi`; see [Command jobs](#command-jobs---agent-command). CLI-only.
+- `--model <id>` — optional, passed to `pi` / `claude` as `--model` (rejected for command jobs)
+- `--agent pi|command|claude` — optional, default `pi`; see [Agents](#agents) and [Command jobs](#command-jobs---agent-command). CLI-only.
 - `--on-complete <abs path>` — optional executable run after each run; see [Completion hook](#completion-hook---on-complete). CLI-only.
 - `--when "<shell cmd>"` — optional guard run before each fire; see [Guard commands](#guard-commands---when). CLI-only.
 - `--when-timeout SECONDS` — optional, with `--when`; default 60.
@@ -153,6 +153,62 @@ Each job runs through an agent adapter (`extensions/tick/bin/agents/`):
 - `pi` (default) — runs `pi --mode json` (or `--mode rpc` for `/slash`
   prompts) with the job's prompt and model.
 - `command` — runs the prompt as a shell command line, no model (below).
+- `claude` — runs Claude Code headless (below).
+
+### Claude Code jobs (`--agent claude`)
+
+`pi-tick add <id> --agent claude --prompt "..." [--model <id>] ...` runs
+
+```sh
+claude -p --output-format stream-json --verbose --no-session-persistence \
+  --disable-slash-commands --permission-mode acceptEdits --permission-prompts none \
+  --setting-sources user --strict-mcp-config [--model <id>]
+```
+
+in the job's `cwd`, with the prompt on stdin (it never appears in argv or
+`ps`). `claude` is looked up on `PATH` at run time (it is not pinned in the
+job like `pi`); `enable` bakes its directory and node's into the scheduled
+job's `PATH`, and `run`/`doctor` report a missing `claude` binary.
+
+- **Permissions.** `acceptEdits` lets the model read and edit files under the
+  job's `cwd`. Anything else that would need approval — Bash commands, edits
+  outside `cwd`, web fetches, MCP tools — is denied automatically
+  (`--permission-prompts none`: nobody can answer a prompt in a scheduled
+  run); the model is told and carries on. pi-tick passes no `--allowedTools`.
+  To grant more, add allow rules to your **user-level**
+  `~/.claude/settings.json`, e.g.
+  `{"permissions": {"allow": ["Bash(git status:*)", "Bash(npm test:*)"]}}`.
+  Scope them: a bare `Write` or `Bash` rule is not limited to `cwd`.
+  Denied tools are listed in `pi-tick show` and in the error of a failed run.
+- **Settings.** `--setting-sources user --strict-mcp-config`: only
+  `~/.claude/settings.json` applies. A repository's `.claude/settings.json`,
+  its hooks and its `.mcp.json` are ignored, so a checked-out repo cannot
+  change what a scheduled run may do; the trade-off is that project-level
+  permissions, hooks and MCP servers you rely on interactively are not
+  available either (user-level hooks such as `SessionStart` still run).
+- **Environment.** `CLAUDECODE`, `AI_AGENT` and every `CLAUDE_CODE_*`
+  variable are removed from the child's environment: a `claude` started with
+  them (e.g. `pi-tick run` from inside a Claude Code session) believes it is
+  nested and fails to authenticate.
+- **Prompts.** The CLI swallows a prompt that starts with `/` as a slash
+  command even with `--disable-slash-commands`, so pi-tick prepends a single
+  space to such a prompt (also after `{{when.stdout}}` substitution); `-x` and
+  `@file` need no protection on stdin.
+- **Outcome.** The stream's final `result` event decides: its text is the run
+  summary; `is_error` or a subtype other than `success` (`error_max_turns`,
+  `error_max_budget_usd`, `error_during_execution`) fails the run with that
+  error (`model_error`), as does a stream with no `result` event. Tokens are
+  the result's cumulative usage (cache reads and writes count as input), and
+  `total_cost_usd` is recorded as `costUsd` (shown by `log` and `show`).
+- **Model.** `--model` is passed through (`sonnet`, `opus`, a full model id);
+  without it claude uses its own default. `config set default-model` is pi's
+  and does not apply to claude jobs.
+- **No retries.** With `--retries`, only a claude that never started (spawn
+  failure) is retried: nothing in its stream proves a failed run changed
+  nothing.
+- **Idle timeout.** claude prints nothing while a tool runs (no heartbeat), so
+  `--idle-timeout-ms` can kill a run during a long Bash command; prefer
+  `--timeout-ms`.
 
 ### Command jobs (`--agent command`)
 
@@ -348,7 +404,7 @@ pi-tick add nightly-recap --prompt "Summarize today's commits" --cwd ~/code/app 
 
 **Only attempts that cannot have changed anything are retried:**
 
-- the agent never started (spawn failure), for pi and `--agent command` jobs;
+- the agent never started (spawn failure), for every agent;
 - a pi run that failed (non-zero exit or a model error) whose event stream
   was read completely and shows no tool call or tool result at any point —
   including turns that pi itself retried. A stdout line that could not be
@@ -358,7 +414,7 @@ pi-tick add nightly-recap --prompt "Summarize today's commits" --cwd ~/code/app 
 Never retried: successes, `timeout`, `idle_timeout`, `output_cap`, `killed`,
 `terminated`, signals, transcript write failures, `taskflow_failed`, slash
 command jobs (`/name`: their handler can act without tools), an
-`--agent command` job that started, and `guard_failed` / `worktree_failed` /
+`--agent command` or `--agent claude` job that started, and `guard_failed` / `worktree_failed` /
 `setup_failed`.
 
 All attempts are one run of the job, inside the same runner process: one

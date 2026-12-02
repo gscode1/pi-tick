@@ -123,7 +123,7 @@ export async function cmdRun(argv, { stdout = process.stdout, stderr = process.s
   const agentBinary = adapter.resolve(job);
   if (!agentBinary || !existsSync(agentBinary)) {
     stderr.write(adapter.binaryName
-      ? `pi-tick: could not resolve '${adapter.binaryName}' binary; ${adapter.pinPath ? "set job.piPath or " : ""}install ${adapter.binaryName}\n`
+      ? `pi-tick: could not resolve '${adapter.binaryName}' binary; ${adapter.pinPath ? `set job.piPath or install ${adapter.binaryName}` : adapter.binaryHint}\n`
       : `pi-tick: could not resolve '${agentBinary}' for agent ${adapter.id}\n`);
     return 7;
   }

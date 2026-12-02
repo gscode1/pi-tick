@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `pi-tick add --agent claude`: runs Claude Code headless (`claude -p --output-format stream-json`, prompt on stdin, `--permission-mode acceptEdits --permission-prompts none`, `--setting-sources user --strict-mcp-config`, `--no-session-persistence`, optional `--model`). Anything beyond edits in `cwd` needs a user-level allow rule in `~/.claude/settings.json`. Claude Code's nesting variables (`CLAUDECODE`, `AI_AGENT`, `CLAUDE_CODE_*`) are removed from its environment; a prompt starting with `/` gets a leading space so the CLI does not swallow it. The final `result` event decides the outcome (`is_error`, `error_max_turns` etc. fail the run with that error; denied tools are named), tokens and `total_cost_usd` are recorded. Not retried once started. CLI-only. See README "Agents".
+- Run records (and `lastRun`) gain an optional `costUsd` (claude jobs); `log` and `show` print it.
+- `enable` adds the job's agent binary directory to the baked `PATH`; `doctor` reports a `missing-agent` problem when a claude job's `claude` is not on `PATH`.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

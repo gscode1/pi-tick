@@ -278,6 +278,7 @@ export function formatRunHeader(file, runRecord, jobId) {
     if (runRecord.tokens) {
       parts.push(`${runRecord.tokens.input}↑ ${runRecord.tokens.output}↓`);
     }
+    if (Number.isFinite(runRecord.costUsd)) parts.push(`$${runRecord.costUsd.toFixed(4)}`);
     if (runRecord.model) parts.push(runRecord.model);
     if (runRecord.exitCode !== 0 || runRecord.error) {
       const e = runRecord.error ? `: ${runRecord.error}` : "";

@@ -7,8 +7,7 @@ import { statSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 
-export function which(bin) {
-  const pathEnv = process.env.PATH || "";
+export function which(bin, pathEnv = process.env.PATH || "") {
   const dirs = pathEnv.split(":");
   for (const d of dirs) {
     if (!d) continue;
@@ -78,6 +77,13 @@ export function resolvePiPath() {
   return which("pi");
 }
 
+// An agent binary that is not pinned in the job (claude): the caller's PATH
+// first, then the PATH a scheduled run gets (augmentedPath), so `run` and
+// `doctor` find it the way the launchd/cron-fired run will.
+export function resolveAgentBinary(bin) {
+  return which(bin) ?? which(bin, augmentedPath());
+}
+
 // Build a PATH for spawned children (and the launchd plist) that survives the
 // minimal environment a launchd/cron job inherits. macOS launchd starts jobs
 // with PATH=/usr/bin:/bin:/usr/sbin:/sbin, which omits Homebrew
@@ -93,14 +99,17 @@ export function resolvePiPath() {
 //  - both Homebrew prefixes (Apple-silicon /opt/homebrew, Intel /usr/local),
 //  - whatever PATH the caller already had (rich at enable time),
 //  - the POSIX system dirs last (always present).
+// `extraDirs` (the dir of the job's agent binary, e.g. where `claude`
+// resolved; passed by enable) go right after pi's dir.
 // Order favors discovered tool dirs first; duplicates are dropped.
-export function augmentedPath(base = process.env.PATH || "") {
+export function augmentedPath(base = process.env.PATH || "", { extraDirs = [] } = {}) {
   const home = homedir();
   const parts = [];
   const add = (d) => { if (d && !parts.includes(d)) parts.push(d); };
   if (process.execPath) add(dirname(process.execPath));
   const np = resolveNodePath(); if (np) add(dirname(np));
   const pp = resolvePiPath(); if (pp) add(dirname(pp));
+  for (const d of extraDirs) add(d);
   add(join(home, ".local", "bin"));
   add(join(home, ".local", "share", "mise", "shims"));
   add("/opt/homebrew/bin");
