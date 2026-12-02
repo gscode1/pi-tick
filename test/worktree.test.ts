@@ -4,9 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
-  mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, rmSync, realpathSync, chmodSync, readdirSync, utimesSync,
+  writeFileSync, readFileSync, mkdirSync, existsSync, rmSync, realpathSync, chmodSync, readdirSync, utimesSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runJob } from "../extensions/tick/bin/runner.mjs";
 import { createTick, cmdAdd } from "../extensions/tick/bin/commands/add.mjs";
@@ -19,6 +18,7 @@ import { diagnoseJob } from "../extensions/tick/bin/commands/doctor.mjs";
 import { loadCatalog, findJob, loadConfig } from "../extensions/tick/bin/catalog.mjs";
 import { cleanupWorktreeLeftovers, worktreeRoot, listTickBranches } from "../extensions/tick/bin/worktree.mjs";
 import { HELP } from "../extensions/tick/bin/commands/help.mjs";
+import { tempDir } from "./_helpers.ts";
 
 const quiet = { write() { return true; } } as any;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -39,7 +39,7 @@ function gitOk(cwd: string, ...args: string[]): boolean {
 }
 
 function makeRepo(): string {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), "tick-wt-repo-")));
+  const repo = realpathSync(tempDir("tick-wt-repo-"));
   git(repo, "init", "-q");
   git(repo, "symbolic-ref", "HEAD", "refs/heads/main");
   git(repo, "config", "user.name", "Tester");
@@ -55,7 +55,7 @@ function makeRepo(): string {
 }
 
 function setup() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "tick-wt-data-")));
+  const dir = realpathSync(tempDir("tick-wt-data-"));
   process.env.PI_TICK_DATA_DIR = dir;
   const repo = makeRepo();
   const logsDir = join(dir, "logs");
@@ -359,7 +359,7 @@ test("worktree root: job --worktree-dir > config worktree-dir > <dataDir>/worktr
   assert.equal(worktreeRoot({ worktreeDir: "/j" }, "/c"), "/j");
 
   // The default follows PI_TICK_DATA_DIR.
-  const other = realpathSync(mkdtempSync(join(tmpdir(), "tick-wt-data2-")));
+  const other = realpathSync(tempDir("tick-wt-data2-"));
   process.env.PI_TICK_DATA_DIR = other;
   mkdirSync(join(other, "logs"), { recursive: true });
   const r4: any = await runJob(plain, "manual", { ...options, transcriptsDir: join(other, "runs"), logsDir: join(other, "logs") });
@@ -428,7 +428,7 @@ test("add: --isolate validation", async () => {
   await assert.rejects(run("a..b", "--isolate", "worktree", "--base", "main"), /cannot be part of a git branch name/);
   assert.equal(findJob(loadCatalog(), "e7"), null);
 
-  const notGit = realpathSync(mkdtempSync(join(tmpdir(), "tick-wt-nogit-")));
+  const notGit = realpathSync(tempDir("tick-wt-nogit-"));
   await assert.rejects(
     cmdAdd(["e13", "--prompt", "p", "--cwd", notGit, "--kind", "interval", "--minutes", "5", "--isolate", "worktree", "--base", "main"], { stdout: quiet, stderr: quiet }),
     /cwd is not inside a git work tree/,
@@ -552,7 +552,7 @@ test("doctor: flags isolated jobs whose cwd is not a repo, base is gone, or conf
   assert.deepEqual(codes(job()), [], "healthy; the default root under dataDir need not exist");
   assert.equal(existsSync(join(dir, "worktrees")), false);
 
-  const notGit = realpathSync(mkdtempSync(join(tmpdir(), "tick-wt-nogit-")));
+  const notGit = realpathSync(tempDir("tick-wt-nogit-"));
   const bs = { name: "fake", status: () => ({ registered: true, loaded: true, fingerprint: "abc", paths: { nodePath: process.execPath, cliPath: process.execPath, cwd: notGit } }) };
   assert.deepEqual(diagnoseJob(job({ cwd: notGit }), { backend: bs, now, running: false, config: {} }).problems.map((p: any) => p.code), ["isolate-not-git"]);
 

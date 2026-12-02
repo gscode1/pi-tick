@@ -4,8 +4,7 @@
 // user-specific data stripped); no model is called.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, chmodSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, realpathSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentAdapter } from "../extensions/tick/bin/agents/index.mjs";
@@ -18,6 +17,7 @@ import { createTick } from "../extensions/tick/bin/commands/add.mjs";
 import { cmdShow } from "../extensions/tick/bin/commands/show.mjs";
 import { cmdLog } from "../extensions/tick/bin/commands/log.mjs";
 import { diagnoseJob } from "../extensions/tick/bin/commands/doctor.mjs";
+import { tempDir } from "./_helpers.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "claude");
 const fixture = (name: string) => readFileSync(join(FIXTURES, name), "utf8");
@@ -156,7 +156,7 @@ test("bin-resolve: augmentedPath puts extra agent dirs right after the tool dirs
 
 // ─── through the runner, with a stub `claude` replaying a fixture ───────
 async function claudeJob(id: string, prompt: string, fixtureName: string, { exit = 0, stderrFixture = null as string | null } = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "tick-claude-")));
+  const dir = realpathSync(tempDir("tick-claude-"));
   process.env.PI_TICK_DATA_DIR = dir;
   const job = await createTick({ jobId: id, prompt, cwd: dir, agent: "claude",
     scheduleKind: "interval", scheduleOpts: { minutes: "10" } }, { stdout: quiet });
@@ -252,7 +252,7 @@ test("doctor: a claude job whose binary is not on PATH is reported", () => {
   };
   const backend = { name: "fake", status: () => ({ registered: true, loaded: true, fingerprint: "abc", paths: { nodePath: process.execPath, cliPath: process.execPath, cwd: "/tmp" } }) };
   const savedPath = process.env.PATH;
-  const stubDir = mkdtempSync(join(tmpdir(), "tick-claude-bin-"));
+  const stubDir = tempDir("tick-claude-bin-");
   try {
     writeFileSync(join(stubDir, "claude"), "#!/bin/sh\n");
     chmodSync(join(stubDir, "claude"), 0o755);

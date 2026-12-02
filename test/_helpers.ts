@@ -23,6 +23,26 @@ export type TestEnv = {
   __stubDir: string;
 };
 
+// Create a temp dir under tmpdir() that is removed when the test process exits.
+// Use for dirs whose lifetime spans a test (or a whole file) and that would
+// otherwise leak into $TMPDIR. Git repos and their worktrees are plain dirs
+// here, so removing every registered dir removes both.
+const registeredTempDirs: string[] = [];
+let tempDirExitHook = false;
+export function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  registeredTempDirs.push(dir);
+  if (!tempDirExitHook) {
+    tempDirExitHook = true;
+    process.on("exit", () => {
+      for (const d of registeredTempDirs) {
+        try { rmSync(d, { recursive: true, force: true }); } catch { /* */ }
+      }
+    });
+  }
+  return dir;
+}
+
 export function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
   return new Promise((resolve, reject) => {
     const dir = mkdtempSync(join(tmpdir(), "pi-tick-test-"));

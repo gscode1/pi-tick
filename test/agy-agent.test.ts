@@ -4,8 +4,7 @@
 // conversation ids replaced); no model is called.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, chmodSync, realpathSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, realpathSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentAdapter } from "../extensions/tick/bin/agents/index.mjs";
@@ -18,6 +17,7 @@ import { createTick } from "../extensions/tick/bin/commands/add.mjs";
 import { cmdShow } from "../extensions/tick/bin/commands/show.mjs";
 import { cmdLog } from "../extensions/tick/bin/commands/log.mjs";
 import { diagnoseJob } from "../extensions/tick/bin/commands/doctor.mjs";
+import { tempDir } from "./_helpers.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "agy");
 const fixture = (name: string) => readFileSync(join(FIXTURES, name), "utf8");
@@ -139,7 +139,7 @@ test("agy transcript: chat view shows tool calls with output, the response once,
 
 // ─── through the runner, with a stub `agy` replaying a fixture ──────────
 async function agyJob(id: string, prompt: string, fixtureName: string, { exit = 0, stderrFixture = null as string | null, cleanExit = 0, model = undefined as string | undefined } = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "tick-agy-")));
+  const dir = realpathSync(tempDir("tick-agy-"));
   process.env.PI_TICK_DATA_DIR = dir;
   const job = await createTick({ jobId: id, prompt, cwd: dir, agent: "agy", model,
     scheduleKind: "interval", scheduleOpts: { minutes: "10" } }, { stdout: quiet });
@@ -237,7 +237,7 @@ test("doctor: an agy job whose binary is not on PATH is reported", () => {
   };
   const backend = { name: "fake", status: () => ({ registered: true, loaded: true, fingerprint: "abc", paths: { nodePath: process.execPath, cliPath: process.execPath, cwd: "/tmp" } }) };
   const savedPath = process.env.PATH;
-  const stubDir = mkdtempSync(join(tmpdir(), "tick-agy-bin-"));
+  const stubDir = tempDir("tick-agy-bin-");
   try {
     writeFileSync(join(stubDir, "agy"), "#!/bin/sh\n");
     chmodSync(join(stubDir, "agy"), 0o755);

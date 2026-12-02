@@ -1,18 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, utimesSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, readFileSync, mkdirSync, existsSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { runJob, pruneLogs } from "../extensions/tick/bin/runner.mjs";
 import { runCallback, callbackLogPath } from "../extensions/tick/bin/callback.mjs";
 import { createTick } from "../extensions/tick/bin/commands/add.mjs";
 import { cleanupJobArtifacts } from "../extensions/tick/bin/catalog.mjs";
 import { waitForCallback } from "../extensions/tick/bin/commands/run.mjs";
+import { tempDir } from "./_helpers.ts";
 
 const quiet = { write() { return true; } };
 
 function setup(id: string) {
-  const dir = mkdtempSync(join(tmpdir(), "tick-oncomplete-"));
+  const dir = tempDir("tick-oncomplete-");
   process.env.PI_TICK_DATA_DIR = dir;
   const logsDir = join(dir, "logs");
   mkdirSync(logsDir, { recursive: true });
