@@ -48,11 +48,20 @@
 //   renderTranscript({ events, lines, tailTurns })
 //                   the text `pi-tick show` prints: `events` are the parsed
 //                   JSON lines, `lines` all non-empty raw lines.
+//   afterRun({ lifecycle, executable, env, cwd })
+//                   optional; awaited once per attempt after the child has
+//                   exited and its output is parsed, before the run is
+//                   recorded (agy: deletes the run's saved conversation).
+//                   Best effort: resolves to a note string when something
+//                   went wrong (the runner appends it to the transcript and
+//                   its stderr) or null; must not throw, and should bound
+//                   its own time. A throw or rejection is caught and noted.
 import { existsSync } from "node:fs";
 import { resolvePiPath, resolveAgentBinary } from "../bin-resolve.mjs";
 import * as pi from "./pi.mjs";
 import * as command from "./command.mjs";
 import * as claude from "./claude.mjs";
+import * as agy from "./agy.mjs";
 
 const adapters = {
   pi: {
@@ -102,6 +111,23 @@ const adapters = {
     usage: claude.usage,
     onOversizedLine: claude.onOversizedLine,
     renderTranscript: claude.renderTranscript,
+  },
+  agy: {
+    id: "agy",
+    binaryName: "agy",
+    binaryHint: "install the Antigravity CLI so 'agy' is on PATH (e.g. ~/.local/bin/agy)",
+    pinPath: false,
+    supportsModel: true,
+    errorFallbackFromFinalText: false,
+    resolve: () => resolveAgentBinary("agy"),
+    env: agy.env,
+    plan: agy.plan,
+    classify: agy.classify,
+    lifecycle: agy.createLifecycle,
+    usage: agy.usage,
+    onOversizedLine: agy.onOversizedLine,
+    renderTranscript: agy.renderTranscript,
+    afterRun: agy.afterRun,
   },
 };
 

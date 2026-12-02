@@ -1089,6 +1089,22 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
       else if (!lineOverflow && lineBuf.trim()) rpc.handleLine(lineBuf);
       lineBuf = "";
 
+      // Adapter post-run cleanup (agy: delete the saved conversation). Best
+      // effort: a note goes to the transcript and stderr, never the record.
+      if (typeof adapter.afterRun === "function") {
+        let note = null;
+        try {
+          note = await adapter.afterRun({ lifecycle: rpc, executable, env, cwd: runCwd });
+        } catch (err) {
+          note = `${adapter.id} post-run cleanup failed: ${err && err.message}`;
+        }
+        if (note) {
+          const line = `pi-tick: ${note}\n`;
+          stderr.write(line);
+          if (transcriptStream && !transcriptWriteError) transcriptStream.write(line);
+        }
+      }
+
       if (transcriptStream) {
         await new Promise(r => transcriptStream.end(r));
         transcriptStream = null;

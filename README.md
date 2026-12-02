@@ -105,8 +105,8 @@ Flags for `add`:
 - `--at ISO-8601` — for `once`; absolute future timestamp with `:00` seconds (an optional `.000` is accepted; other fractional seconds are not)
 - `--time HH:MM` — for `daily` and `weekly` (24h)
 - `--days mon,wed,fri` — for `weekly` (comma-separated, case-insensitive)
-- `--model <id>` — optional, passed to `pi` / `claude` as `--model` (rejected for command jobs)
-- `--agent pi|command|claude` — optional, default `pi`; see [Agents](#agents) and [Command jobs](#command-jobs---agent-command). CLI-only.
+- `--model <id>` — optional, passed to `pi` / `claude` / `agy` as `--model` (rejected for command jobs)
+- `--agent pi|command|claude|agy` — optional, default `pi`; see [Agents](#agents) and [Command jobs](#command-jobs---agent-command). CLI-only.
 - `--on-complete <abs path>` — optional executable run after each run; see [Completion hook](#completion-hook---on-complete). CLI-only.
 - `--when "<shell cmd>"` — optional guard run before each fire; see [Guard commands](#guard-commands---when). CLI-only.
 - `--when-timeout SECONDS` — optional, with `--when`; default 60.
@@ -154,6 +154,7 @@ Each job runs through an agent adapter (`extensions/tick/bin/agents/`):
   prompts) with the job's prompt and model.
 - `command` — runs the prompt as a shell command line, no model (below).
 - `claude` — runs Claude Code headless (below).
+- `agy` — runs the Antigravity CLI headless (below).
 
 ### Claude Code jobs (`--agent claude`)
 
@@ -209,6 +210,47 @@ job's `PATH`, and `run`/`doctor` report a missing `claude` binary.
 - **Idle timeout.** claude prints nothing while a tool runs (no heartbeat), so
   `--idle-timeout-ms` can kill a run during a long Bash command; prefer
   `--timeout-ms`.
+
+### Antigravity jobs (`--agent agy`)
+
+`pi-tick add <id> --agent agy --prompt "..." [--model <id>] ...` runs
+
+```sh
+agy --print=<prompt> --output-format stream-json --disable-slash-commands \
+  --mode accept-edits [--model <id>]
+```
+
+in the job's `cwd`, stdin closed. `agy` is looked up on `PATH` at run time
+like `claude`; `enable` bakes its directory into the scheduled job's `PATH`,
+and `run`/`doctor` report a missing `agy` binary (`missing-agent`).
+
+- **No permission restriction.** agy reports `permission_mode
+  "always-proceed"` even in `accept-edits` mode (and with `--sandbox`): the
+  model runs shell commands, fetches URLs and writes files anywhere your user
+  can, without asking — the same trust level as a `pi` job. Only schedule
+  prompts you would run unattended in that `cwd`.
+- **Prompt in argv.** agy reads the prompt only from its command line, so it
+  is visible in `ps` to other local users while the run lasts; do not put
+  secrets in it. It is passed as one `--print=<prompt>` argument, so a prompt
+  starting with `-`, `@` or `/` is plain text. The OS limits argv size: `add`
+  caps prompts at 16 KiB, but a large `{{when.stdout}}` substitution can still
+  exceed the limit; the run then fails as `spawn_error` (`E2BIG`).
+- **Conversations.** Every agy run saves a conversation. After the run
+  (success, failure or kill) pi-tick deletes it with
+  `agy conversations clean --yes <conversation id>` (10 s limit). A failed
+  cleanup does not change the run's outcome; it is noted on pi-tick's stderr
+  and at the end of the transcript. agy's own cwd → last-conversation cache
+  (`~/.gemini/antigravity-cli/cache/last_conversations.json`) is not touched.
+- **Outcome.** The stream's final `result` event decides: its `response` is
+  the run summary; a status other than `SUCCESS` fails the run with its error
+  (`model_error`, e.g. an unknown `--model`), as does a stream with no
+  `result` event. Tokens are the result's usage (cache reads count as input,
+  thinking as output). agy reports no cost, so agy runs have no `costUsd`.
+- **Model.** `--model` is passed through (see `agy models`); without it agy
+  uses its own default. `config set default-model` is pi's and does not apply.
+- **No retries.** As for claude, only an agy that never started is retried.
+- **Idle timeout.** agy prints nothing while a tool runs (no heartbeat);
+  prefer `--timeout-ms` over a tight `--idle-timeout-ms`.
 
 ### Command jobs (`--agent command`)
 
@@ -414,7 +456,7 @@ pi-tick add nightly-recap --prompt "Summarize today's commits" --cwd ~/code/app 
 Never retried: successes, `timeout`, `idle_timeout`, `output_cap`, `killed`,
 `terminated`, signals, transcript write failures, `taskflow_failed`, slash
 command jobs (`/name`: their handler can act without tools), an
-`--agent command` or `--agent claude` job that started, and `guard_failed` / `worktree_failed` /
+`--agent command`, `--agent claude` or `--agent agy` job that started, and `guard_failed` / `worktree_failed` /
 `setup_failed`.
 
 All attempts are one run of the job, inside the same runner process: one
