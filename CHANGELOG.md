@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `pi-tick delete` no longer removes the worktree of a run that is still in flight (the run used to fail with a misleading "git not found" and save no branch) (#85).
+- A `--isolate worktree` run now holds the job's slot from the start, while its worktree is created, so a second run is refused and `kill`/`list` see the first (#85).
+- Worktree cleanup no longer runs a repo-wide `git worktree prune`, which unregistered the user's own linked worktrees whose directory was temporarily absent; only pi-tick's own registration is removed (#85).
+- The 7-day retention sweep no longer deletes a worktree that was kept because its work could not be saved to a branch (#85).
 - Transcripts: a stderr chunk arriving in the middle of a stdout JSON line no longer splices into it (which made `show` drop that turn); stderr is now written only as whole lines at stdout line boundaries (#87).
 - `show` no longer throws on a corrupt or too-new `jobs.json` when viewing a pi run; `show`/`log` find the run record of transcripts older than the last 5000 runs; a single over-long tool-result line now gets a `…(truncated)` marker (#87).
 - `help`: the `show --raw | jq` example strips the `event: ` prefix; `readTail` stats the open file descriptor instead of the path (#87).

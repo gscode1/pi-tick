@@ -17,6 +17,7 @@ import { cmdConfig } from "../extensions/tick/bin/commands/config.mjs";
 import { cmdRun } from "../extensions/tick/bin/commands/run.mjs";
 import { diagnoseJob } from "../extensions/tick/bin/commands/doctor.mjs";
 import { loadCatalog, findJob, loadConfig } from "../extensions/tick/bin/catalog.mjs";
+import { getActiveRun } from "../extensions/tick/bin/run-registry.mjs";
 import { cleanupWorktreeLeftovers, worktreeRoot, listTickBranches } from "../extensions/tick/bin/worktree.mjs";
 import { HELP } from "../extensions/tick/bin/commands/help.mjs";
 
@@ -653,4 +654,67 @@ test("retention: a finished run sweeps stale leftover dirs only; branches are ne
   assert.deepEqual(listTickBranches(repo, "keeper"), [first.branch]);
   assert.equal(cleanupWorktreeLeftovers(job, [join(dir, "worktrees")], { olderThanMs: 0, now: Date.now() + 1000 }), 1);
   assert.deepEqual(worktreesOf(dir, "keeper"), []);
+});
+
+// ─── live runs, kept worktrees, user worktrees (issue #85) ───────────────
+
+test("delete: a live run's worktree is left alone; the run still finishes with its branch", async () => {
+  const { dir, repo, options } = setup();
+  const job = await add(repo, "live", `echo w1 > w1.txt; sleep 2; echo w2 > w2.txt`);
+  const running = runJob(job, "manual", options);
+  for (let i = 0; i < 100 && worktreesOf(dir, "live").length === 0; i++) await sleep(50);
+  await sleep(500); // the agent is past its first write
+  assert.equal(await cmdDelete(["live"], { stdout: quiet, stderr: quiet }), 0);
+  assert.equal(worktreesOf(dir, "live").length, 1, "the live worktree survived delete");
+  const res: any = await running;
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.error, null);
+  assert.equal(git(repo, "show", `${res.branch}:w2.txt`), "w2");
+  assert.deepEqual(worktreesOf(dir, "live"), []);
+});
+
+test("isolate: the job's slot is held while the worktree is being created", async () => {
+  const { repo, options } = setup();
+  // A slow smudge filter makes `git worktree add` take a couple of seconds.
+  git(repo, "config", "filter.slow.smudge", "sleep 2; cat");
+  git(repo, "config", "filter.slow.clean", "cat");
+  writeFileSync(join(repo, ".gitattributes"), "a.txt filter=slow\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "attr");
+  const job = await add(repo, "slot", `echo hi > out.txt`);
+  const running = runJob(job, "manual", options);
+  await sleep(700);
+  const live: any = getActiveRun("slot");
+  assert.ok(live, "an active-run record exists before any child does");
+  assert.equal(live.pid, process.pid);
+  const res: any = await running;
+  assert.equal(res.exitCode, 0);
+  assert.equal(getActiveRun("slot"), null, "released when the run ends");
+});
+
+test("isolate: a worktree kept because its work could not be saved survives the retention sweep", async () => {
+  const { dir, repo, options } = setup();
+  const job = await add(repo, "kept", `echo x > x.txt; git branch tick/kept`); // a `tick/kept` branch blocks `tick/kept/<runId>`
+  const res: any = await runJob(job, "manual", options);
+  assert.equal(res.branch ?? null, null);
+  assert.match(String((runs(dir).pop() as any).worktreeError), /worktree kept at/);
+  const [id] = worktreesOf(dir, "kept").filter((n) => /^[0-9a-f]{8}$/.test(n));
+  assert.ok(id, "kept worktree is there");
+  const swept = cleanupWorktreeLeftovers(job, [join(dir, "worktrees")], { olderThanMs: 0, now: Date.now() + 1000 });
+  assert.equal(swept, 0);
+  assert.ok(existsSync(join(dir, "worktrees", "kept", id, "x.txt")), "the unsaved work is still there");
+});
+
+test("isolate: finishing a run leaves the user's other linked worktrees registered, even an absent one", async () => {
+  const { dir, repo, options } = setup();
+  const away = join(dir, "vol", "feature");
+  git(repo, "worktree", "add", "-q", "-b", "feature", away);
+  rmSync(join(dir, "vol"), { recursive: true }); // e.g. an unmounted volume
+  const job = await add(repo, "pr", `true`);
+  await runJob(job, "manual", options);
+  assert.match(git(repo, "worktree", "list", "--porcelain"), /feature/, "still registered after a run");
+  await cmdDelete(["pr"], { stdout: quiet, stderr: quiet });
+  assert.match(git(repo, "worktree", "list", "--porcelain"), /feature/, "still registered after delete");
+  // and our own worktree's registration is gone
+  assert.doesNotMatch(git(repo, "worktree", "list", "--porcelain"), /worktrees\/pr\//);
 });

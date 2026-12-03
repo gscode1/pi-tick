@@ -13,8 +13,8 @@
 //
 // CLI-only (`pi-tick add --isolate`): the tick_create tool has no field for it.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, rmdirSync, readdirSync, statSync, lstatSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { existsSync, mkdirSync, rmSync, rmdirSync, readdirSync, statSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { join, dirname, basename, resolve } from "node:path";
 import { dataDir } from "./paths.mjs";
 
 export const ISOLATE_WORKTREE = "worktree";
@@ -263,15 +263,46 @@ export async function finalizeWorktree(job, { dir, baseSha, runId, reason, exclu
   return result;
 }
 
+// The repository's `<common-dir>/worktrees/<id>` admin directory a worktree's
+// `.git` file points at, or null. Read before the worktree directory is gone.
+function adminDirOf(dir) {
+  try {
+    const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(dir, ".git"), "utf8"));
+    const admin = m ? resolve(dir, m[1].trim()) : null;
+    return admin && basename(dirname(admin)) === "worktrees" ? admin : null;
+  } catch {
+    return null;
+  }
+}
+
+// Drops the registration of a worktree whose directory was just removed. Only
+// its own admin dir goes: `git worktree prune` is repo-wide and would also
+// unregister the user's linked worktrees that are merely unmounted right now.
+function forgetWorktree(admin) {
+  if (!admin) return;
+  try { rmSync(admin, { recursive: true, force: true }); } catch { /* best effort */ }
+}
+
 // Removes a worktree and its registration. Never throws.
 export async function removeWorktree(repoCwd, dir) {
+  const admin = adminDirOf(dir);
   const r = await gitAsync(["worktree", "remove", "--force", dir], { cwd: repoCwd });
   if (!r.ok || existsSync(dir)) {
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
   }
-  await gitAsync(["worktree", "prune"], { cwd: repoCwd });
+  forgetWorktree(admin);
   try { rmdirSync(dirname(dir)); } catch { /* not empty or gone */ }
   return !existsSync(dir);
+}
+
+// A worktree kept because its work could not be saved to a branch holds the
+// only copy of that work, so the retention sweep must not mistake it for a
+// crash leftover. The marker is a sibling file: inside the worktree it would
+// show up in the run's own `git add -A`.
+const keptMarker = (dir) => `${dir}.kept`;
+
+export function markWorktreeKept(dir) {
+  try { writeFileSync(keptMarker(dir), "work not saved to a branch\n"); } catch { /* best effort */ }
 }
 
 // ─── leftovers (crashed runs) ───────────────────────────────────────────
@@ -290,21 +321,26 @@ function isWorktreeLeftover(path) {
 }
 
 // `olderThanMs: null` removes every leftover (delete); a number only those
-// not touched for that long (retention). Always ends with `git worktree
-// prune` in the job's repository. Returns how many directories were removed.
-export function cleanupWorktreeLeftovers(job, roots, { olderThanMs = null, now = Date.now(), stderr } = {}) {
+// not touched for that long (retention). Returns how many directories were removed.
+// `skipRunId` is a run that is live right now: its worktree is not a leftover.
+export function cleanupWorktreeLeftovers(job, roots, { olderThanMs = null, now = Date.now(), stderr, skipRunId = null } = {}) {
   let removed = 0;
   for (const root of roots) {
     const jobDir = join(root, job.id);
     let entries;
     try { entries = readdirSync(jobDir); } catch { continue; }
     for (const name of entries) {
-      if (!RUN_ID_DIR_RE.test(name)) continue;
+      if (!RUN_ID_DIR_RE.test(name) || name === skipRunId) continue;
       const p = join(jobDir, name);
       if (!isWorktreeLeftover(p)) continue;
+      // `delete` (olderThanMs null) still removes kept worktrees: the job is gone.
+      if (olderThanMs !== null && existsSync(keptMarker(p))) continue;
       try {
         if (olderThanMs !== null && statSync(p).mtimeMs > now - olderThanMs) continue;
+        const admin = adminDirOf(p);
         rmSync(p, { recursive: true, force: true });
+        forgetWorktree(admin);
+        rmSync(keptMarker(p), { force: true });
         removed++;
       } catch (err) {
         stderr?.write(`pi-tick: worktree cleanup: ${err.message}\n`);
@@ -312,6 +348,5 @@ export function cleanupWorktreeLeftovers(job, roots, { olderThanMs = null, now =
     }
     try { rmdirSync(jobDir); } catch { /* not empty: not ours alone */ }
   }
-  if (job.cwd && existsSync(job.cwd)) gitSync(["worktree", "prune"], { cwd: job.cwd, timeoutMs: 30_000 });
   return removed;
 }
