@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
 ### Added
 - `pi-tick add --agent claude`: runs Claude Code headless (`claude -p --output-format stream-json`, prompt on stdin, `--permission-mode acceptEdits --permission-prompts none`, `--setting-sources user --strict-mcp-config`, `--no-session-persistence`, optional `--model`). Anything beyond edits in `cwd` needs a user-level allow rule in `~/.claude/settings.json`. Claude Code's nesting variables (`CLAUDECODE`, `AI_AGENT`, `CLAUDE_CODE_*`) are removed from its environment; a prompt starting with `/` gets a leading space so the CLI does not swallow it. The final `result` event decides the outcome (`is_error`, `error_max_turns` etc. fail the run with that error; denied tools are named), tokens and `total_cost_usd` are recorded. Not retried once started. CLI-only. See README "Agents".
 - `pi-tick add --agent agy`: runs the Antigravity CLI headless (`agy --print=<prompt> --output-format stream-json --disable-slash-commands --mode accept-edits`, optional `--model`). The prompt travels in argv (visible in `ps`; an oversized one fails as `spawn_error`). agy has no permission restriction (`always-proceed`, like pi). The final `result` event decides the outcome (a non-`SUCCESS` status fails the run with its error); tokens are recorded, there is no cost. Each run's saved conversation is deleted afterwards (`agy conversations clean --yes <id>`, best effort, failures noted on stderr and in the transcript). Not retried once started. CLI-only. See README "Agents".
