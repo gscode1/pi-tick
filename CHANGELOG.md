@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The CLI now waits for stdout/stderr to flush before exiting, so large output piped on macOS (`pi-tick list --json | jq`, `show --raw | ...`) is no longer truncated at 64 KiB; an early-closed reader (`| head`) no longer errors or hangs (#88).
 - `delete` with a wrong-case id (`Foo` for `foo`) no longer removes the real job's launchd plist on case-insensitive APFS: it refuses naming the real id, and orphan plist cleanup only matches exact on-disk file names (#90).
 - `--isolate worktree`: files created by `--setup` (e.g. a copied `.env`) are now unstaged before the run's commit, so they stay out of the branch even when the agent staged them itself with `git add -A` (#84).
+- Slash-command (RPC) jobs: a rejected prompt (`response` with `success:false`, e.g. no API key) now fails the run with pi's error instead of recording exit 0 (#83).
+- RPC stdin is now closed on `agent_settled` rather than the first `agent_end`, so follow-up work pi queues after a turn is no longer cut off; a final `agent_end` closes it after a 1s grace for pi versions without `agent_settled` (#83).
+- `extension_ui_request` dialogs (select/confirm/input/editor) are answered as cancelled instead of hanging until the wall timeout (#83).
+- A slash prompt with leading whitespace is sent left-trimmed, matching the mode decision, so it invokes the command (#83).
+- The stderr error signature now prefers a line containing "error"/"No API key" over a trailing path line (#83).
 
 ## [0.4.0] - 2026-12-02
 
