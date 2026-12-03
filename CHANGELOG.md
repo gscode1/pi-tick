@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `pi-tick delete` no longer removes the worktree of a run that is still in flight (the run used to fail with a misleading "git not found" and save no branch) (#85).
+- A `--isolate worktree` run now holds the job's slot from the start, while its worktree is created, so a second run is refused and `kill`/`list` see the first (#85).
+- Worktree cleanup no longer runs a repo-wide `git worktree prune`, which unregistered the user's own linked worktrees whose directory was temporarily absent; only pi-tick's own registration is removed (#85).
+- The 7-day retention sweep no longer deletes a worktree that was kept because its work could not be saved to a branch (#85).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

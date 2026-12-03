@@ -21,6 +21,7 @@ import { runGuard, substituteWhenStdout } from "./guard.mjs";
 import {
   ISOLATE_WORKTREE, worktreeRoot, worktreeRootCandidates, setupTimeoutSeconds, WORKTREE_RETENTION_DAYS,
   createWorktree, snapshotUntracked, finalizeWorktree, removeWorktree, cleanupWorktreeLeftovers,
+  markWorktreeKept,
 } from "./worktree.mjs";
 
 export const TRANSCRIPT_RETENTION_DAYS = 7;
@@ -565,6 +566,12 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
   };
   liveRuns.add(handle);
   syncSignalHandlers();
+  // Hold the job's slot from the start: creating a worktree can take long, and
+  // without a record a second run would start and later overwrite this one's.
+  // On success the record stays and the agent's own replaces it (same runId).
+  const startingRec = { jobId: job.id, runId, startedAt, pid: process.pid, pidStart: processStart(process.pid), state: "starting" };
+  try { writeActiveRun(job.id, startingRec); } catch { /* best effort */ }
+  let handedOver = false;
   let wt = null;
   let baseSha = null;
   const fail = async (reason, error) => {
@@ -596,10 +603,7 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
           setupChild = child;
           if (!Number.isInteger(child.pid)) return;
           try {
-            writeActiveRun(job.id, {
-              jobId: job.id, runId, startedAt, pid: process.pid, childPid: child.pid,
-              pidStart: processStart(process.pid), childStart: processStart(child.pid),
-            });
+            writeActiveRun(job.id, { ...startingRec, childPid: child.pid, childStart: processStart(child.pid) });
           } catch { /* best effort */ }
         },
       });
@@ -612,11 +616,12 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
       excludes.push(...await snapshotUntracked(wt.dir));
     }
     if (terminated) return await fail("setup_failed", "terminated before the agent started");
+    handedOver = true;
     return { ok: true, wt, excludes };
   } catch (err) {
     return await fail("worktree_failed", err && err.message ? err.message : err);
   } finally {
-    clearActiveRun(job.id, runId);
+    if (!handedOver) clearActiveRun(job.id, runId);
     liveRuns.delete(handle);
     syncSignalHandlers();
     markFinished();
@@ -644,6 +649,7 @@ async function finalizeIsolation(job, iso, record, { runId, stderr }) {
   let error = fin.error;
   if (fin.keep) {
     error = `${error}; worktree kept at ${iso.wt.dir}`;
+    markWorktreeKept(iso.wt.dir);
   } else {
     try {
       if (!await removeWorktree(job.cwd, iso.wt.dir)) error = `${error ? `${error}; ` : ""}worktree not removed: ${iso.wt.dir}`;
@@ -868,7 +874,7 @@ async function runJobInner(job, trigger, options) {
     });
   } finally {
     // Safety net: whatever happened above, a chain never leaves its slot held.
-    if (maxAttempts > 1) clearActiveRun(job.id, chainId);
+    if (maxAttempts > 1 || iso) clearActiveRun(job.id, chainId);
     liveRuns.delete(handle);
     syncSignalHandlers();
     markFinished();
