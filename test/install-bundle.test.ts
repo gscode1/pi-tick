@@ -264,6 +264,19 @@ test("an up-to-date re-sync and a later upgrade keep user .mjs files", async () 
   });
 });
 
+test("a re-sync keeps a user file that shares a historical flat name (callback.mjs)", async () => {
+  await withTempDir(async (dir) => {
+    const data = join(dir, "data");
+    await installBundle({ dataDir: data, version: "1.0.0" });
+    writeFileSync(join(data, "callback.mjs"), "echo hi\n");
+    for (const version of ["1.0.0", "1.1.0"]) {
+      const res = await installBundle({ dataDir: data, version });
+      assert.ok(res.ok, JSON.stringify(res));
+      assert.equal(readFileSync(join(data, "callback.mjs"), "utf8"), "echo hi\n");
+    }
+  });
+});
+
 test("flat-layout cleanup only unlinks regular files (symlinks and dirs with an owned name survive)", async () => {
   await withTempDir(async (dir) => {
     const data = join(dir, "data");
