@@ -100,7 +100,8 @@ export function runGuard(job, {
       } else if (signal) {
         settle({ outcome: "fail", error: `${label} killed by ${signal}` });
       } else if (code === 0) {
-        let text = out.replace(/[\r\n]+$/, "");
+        // NUL can't go into an env var or argv: spawn would throw.
+        let text = out.replace(/\0/g, "").replace(/[\r\n]+$/, "");
         if (truncated) text += `\n[pi-tick: guard stdout truncated at ${GUARD_STDOUT_MAX_BYTES} bytes]`;
         settle({ outcome: "pass", stdout: text });
       } else if (code === 1 && exit1Skips) {

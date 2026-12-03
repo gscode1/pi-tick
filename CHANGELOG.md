@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- A stop or `pi-tick kill` that arrived while the `--when` guard was running no longer starts the agent when the guard still passes: the run is recorded `guard_failed` (#86).
+- Output from a background descendant after the agent exited no longer relabels the finished run `idle_timeout` or `output_cap` (#86).
+- NUL bytes in `--when` guard output are dropped instead of making the spawn fail (`spawn_error`, retried every attempt) (#86).
 - A lock held longer than 5 s (a stalled fsync, a slow `crontab`) is no longer reaped while its owner process is alive, which could lose a concurrent catalog or crontab update (#94).
 - `pi-tick config set/unset` no longer overwrites an invalid `config.json` with defaults (it now fails and leaves the file alone), keeps keys written by a newer pi-tick, and takes a lock (#94).
 - The first-use creation of an empty `jobs.json` can no longer replace a catalog another process just wrote (#94).
