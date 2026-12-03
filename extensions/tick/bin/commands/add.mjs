@@ -189,7 +189,7 @@ export async function createTick(params, { stdout = process.stdout, stderr = pro
 }
 
 export async function cmdAdd(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["prompt","cwd","kind","enabled","model","agent","on-complete","when","when-timeout","isolate","base","worktree-dir","setup","setup-timeout","retries","retry-delay","timeout-ms","idle-timeout-ms","max-output-bytes","kill-grace-ms","minutes","seconds","offset-minutes","offset-seconds","time","days","at"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`add requires a job id`, 2);
   const id = pos[0];

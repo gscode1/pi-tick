@@ -1005,6 +1005,52 @@ test("cmdShow on a real run includes the run's tokens and model in the header", 
   });
 });
 
+test("cmdShow still renders a pi run when jobs.json is corrupt (#87)", async () => {
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    const piStub = writeStub(env, "pi", mockPiRealistic());
+    try {
+      await seedEnabledJob(env, "corrupt", piStub);
+      await withEnv(env, () => cmdRun(["corrupt"], { stdout: process.stdout as any, stderr: process.stderr as any }));
+      // pi run records carry no `agent`, so show consults the catalog.
+      writeFileSync(join(dir, "jobs.json"), "{ not json");
+      const out = await captureStdout(({ stdout, stderr }) => withEnv(env, () => cmdShow(["corrupt", "--no-meta"], { stdout, stderr })));
+      assert.match(out, /hi back/);
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
+
+test("findRunRecord finds a run older than the last 5000 run lines (#87)", async () => {
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, () => {
+        const lines = [JSON.stringify({ runId: "deadbeef", exitCode: 3 })];
+        for (let i = 0; i < 5100; i++) lines.push(JSON.stringify({ runId: `f${i}`, exitCode: 0 }));
+        writeFileSync(join(dir, "runs.jsonl"), lines.join("\n") + "\n");
+        assert.equal(findRunRecord("deadbeef")?.exitCode, 3);
+        assert.equal(findRunRecord("missing"), null);
+      });
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
+
+test("a single over-long tool result line is marked truncated (#87)", () => {
+  const r = truncateByLines("x".repeat(100), 10, 20);
+  assert.equal(r.text.length, 20);
+  assert.equal(r.dropped, 0);
+  assert.equal(r.cut, true);
+  assert.equal(truncateByLines("short", 10, 20).cut, false);
+  const out = prettyPrintTranscript([
+    { type: "message_end", message: { role: "toolResult", content: [{ type: "text", text: "y".repeat(5000) }] } },
+  ]);
+  assert.match(out, /…\(truncated\)/);
+});
+
 // ─── cmdLog: transcript column ──────────────────────────────────────────
 
 test("cmdLog includes the transcript path column", async () => {

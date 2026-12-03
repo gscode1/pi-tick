@@ -7,7 +7,7 @@ import { validateId } from "../validate.mjs";
 import { activeBackend } from "../backend-info.mjs";
 
 export async function cmdDisable(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: [], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`disable requires a job id`, 2);
   const id = pos[0];

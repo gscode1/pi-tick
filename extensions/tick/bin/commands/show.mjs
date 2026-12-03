@@ -63,7 +63,7 @@ export function isolationLine(job, configRoot = null) {
 }
 
 export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["run","run-id","tail","raw","diff","no-meta"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`show requires a job id`, 2);
   const id = pos[0];
@@ -148,7 +148,11 @@ export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr
   // The job's agent decides how the transcript is rendered (and how --tail
   // counts turns). Records from before `agent` existed are pi; an agent this
   // build does not know is shown as pi would.
-  const agent = rec?.agent ?? findJob(loadCatalog(), id)?.agent;
+  // A corrupt or too-new catalog must not make an old run unviewable.
+  let agent = rec?.agent;
+  if (!agent) {
+    try { agent = findJob(loadCatalog(), id)?.agent; } catch { /* treat as pi */ }
+  }
   let adapter;
   try { adapter = agentAdapter(agent); } catch { adapter = agentAdapter("pi"); }
   const body = adapter.renderTranscript({ events, lines: lineSource, tailTurns });

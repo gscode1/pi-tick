@@ -134,7 +134,9 @@ const adapters = {
 export const AGENT_IDS = Object.keys(adapters);
 
 export function agentAdapter(id = "pi") {
-  const adapter = adapters[id ?? "pi"];
+  // hasOwn: "constructor"/"__proto__" must not resolve to Object.prototype members.
+  const key = id ?? "pi";
+  const adapter = Object.hasOwn(adapters, key) ? adapters[key] : undefined;
   if (!adapter) throw new Error(`unknown agent: ${id}; expected ${AGENT_IDS.join(", ")}`);
   return adapter;
 }

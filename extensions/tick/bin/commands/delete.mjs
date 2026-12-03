@@ -2,6 +2,7 @@
 
 import { ensureDataDirs, loadCatalog, findJob, findJobIgnoreCase, withCatalogLock, saveCatalog, cleanupJobArtifacts, loadConfig } from "../catalog.mjs";
 import { ISOLATE_WORKTREE, worktreeRootCandidates, cleanupWorktreeLeftovers, listTickBranches } from "../worktree.mjs";
+import { getActiveRun, activeOwnerId } from "../run-registry.mjs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
 import { validateId } from "../validate.mjs";
@@ -10,7 +11,7 @@ import { activeBackend } from "../backend-info.mjs";
 import { exactPlistFiles } from "../backends/launchd.mjs";
 
 export async function cmdDelete(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: [], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`delete requires a job id`, 2);
   const id = pos[0];
@@ -79,7 +80,10 @@ export async function cmdDelete(argv, { stdout = process.stdout, stderr = proces
     let configRoot = null;
     try { configRoot = loadConfig({ stderr }).worktreeDir; } catch { /* default roots */ }
     try {
-      cleanupWorktreeLeftovers(preJob, worktreeRootCandidates(preJob, configRoot), { stderr });
+      // A run still in flight keeps its worktree (the directory is named
+      // after the run's owner id) and removes it itself when it finishes.
+      const live = getActiveRun(id);
+      cleanupWorktreeLeftovers(preJob, worktreeRootCandidates(preJob, configRoot), { stderr, skipRunId: live ? activeOwnerId(live) : null });
     } catch (err) {
       stderr.write(`pi-tick: delete: worktree cleanup: ${err.message}\n`);
     }

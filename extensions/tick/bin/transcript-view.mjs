@@ -168,13 +168,15 @@ export function prettyPrintTranscript(events, opts = {}) {
       } else {
         try { body = JSON.stringify(content, null, 2); } catch { body = String(content); }
       }
-      const { text: truncated, dropped } = truncateByLines(body, maxToolResLines, maxToolRes);
+      const { text: truncated, dropped, cut } = truncateByLines(body, maxToolResLines, maxToolRes);
       out.push("");
       for (const line of truncated.split("\n")) {
         out.push(`    ${line}`);
       }
       if (dropped > 0) {
         out.push(`    …(${dropped} more ${dropped === 1 ? "line" : "lines"})`);
+      } else if (cut) {
+        out.push("    …(truncated)");
       }
     }
   }
@@ -233,7 +235,8 @@ export function truncateByLines(text, maxLines, maxChars) {
     const remainingAfterCut = lines.length - cut.split("\n").length;
     if (remainingAfterCut > dropped) dropped = remainingAfterCut;
   }
-  return { text: result, dropped };
+  // `cut` covers a single over-long line, which drops no whole line.
+  return { text: result, dropped, cut: result.length < text.length };
 }
 
 // Parse `<safeTimestamp>_<runId>.jsonl` → { safeTimestamp, runId } or null.
@@ -243,11 +246,15 @@ export function parseTranscriptFilename(name) {
   return { safeTimestamp: m[1], runId: m[2] };
 }
 
-// Look up a run record by runId in runs.jsonl. Tails the file for speed.
+// Look up a run record by runId in runs.jsonl.
 export function findRunRecord(runId) {
-  // Tails the last 5000 lines (spilling into the rotated runs.jsonl.1 when
-  // the current file is short); run records are small so this is plenty.
-  const lines = tailRunLines(5000);
+  // Recent runs are found in the tail (spilling into the rotated runs.jsonl.1
+  // when the current file is short); a retained transcript of a frequent job
+  // can be older than that, so fall back to the whole (size-capped) history.
+  return scanRuns(tailRunLines(5000), runId) ?? scanRuns(tailRunLines(Infinity), runId);
+}
+
+function scanRuns(lines, runId) {
   for (let i = lines.length - 1; i >= 0; i--) {
     try {
       const rec = JSON.parse(lines[i]);

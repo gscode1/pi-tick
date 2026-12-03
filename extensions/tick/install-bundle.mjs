@@ -324,7 +324,9 @@ export async function installBundle(opts = {}) {
     return await withFileLock(
       join(root, "install.lock"),
       () => installLocked(root, files, entries, version, hash),
-      { acquireMs: 30_000, staleMs: 60_000, what: "install" },
+      // staleMs < acquireMs, else a contender gives up before a crashed
+      // holder's lock becomes reapable (see STALE_LOCK_MS in catalog.mjs, #52).
+      { acquireMs: 30_000, staleMs: 20_000, what: "install" },
     );
   } catch (err) {
     return { ok: false, reason: `install failed: ${err && err.message ? err.message : err}` };
@@ -373,9 +375,11 @@ function installLocked(root, files, entries, version, hash) {
   }
 
   // Shim after `current` exists (the old flat pi-tick.mjs keeps working until
-  // the new layout is in place), then the leftovers of the old layout.
+  // the new layout is in place), then the leftovers of the old layout. Only
+  // when migrating (no `current` yet): later the historical names may be the
+  // user's own files, e.g. an --on-complete script called callback.mjs.
   const shimmed = ensureShim(root);
-  const removed = removeFlatLayout(root, files);
+  const removed = current ? [] : removeFlatLayout(root, files);
   let pruned = [];
   if (action === "installed" || shimmed || removed.length) {
     const live = readManifest(dir);

@@ -46,7 +46,21 @@ export function validateOnceAt(at, { now = new Date() } = {}) {
   if (parsed.getTime() <= now.getTime()) {
     fail(`invalid --at '${at}': timestamp must be in the future`, 2);
   }
+  if (isRepeatedLocalTime(parsed)) {
+    fail(`invalid --at '${at}': that local time happens twice (DST fall-back) and the scheduler would fire at the first occurrence; use the earlier instant`, 2);
+  }
   return parsed.toISOString();
+}
+
+// True for the second occurrence of a repeated local hour. The backends match
+// local Month/Day/Hour/Minute with no year or offset, so the first occurrence
+// would fire an hour early and the runner would refuse it as "too early".
+function isRepeatedLocalTime(d) {
+  const key = (t) => new Date(t).toLocaleString("sv");
+  for (let shift = 1800_000; shift <= 7200_000; shift += 1800_000) {
+    if (key(d.getTime() - shift) === key(d)) return true;
+  }
+  return false;
 }
 
 export function validateKind(kind) {
@@ -73,6 +87,16 @@ export function validateDays(days) {
   }
 }
 
+// launchd's StartInterval is an int32; a larger value renders an invalid plist.
+const MAX_INTERVAL_SECONDS = 2147483647;
+
+// Number() also accepts "1e20", "0x5" and " 5 "; only plain decimal digits are
+// meant. `n` is the already-converted value.
+function isPlainInteger(raw, n) {
+  if (typeof raw === "string" && !/^\d+$/.test(raw)) return false;
+  return Number.isSafeInteger(n) && n >= 0;
+}
+
 // Validate an interval schedule. Accepts an optional phase offset
 // (offsetMinutes, offsetSeconds) that staggers the first fire by N
 // minutes/seconds; cadence is unchanged. The offset is always returned
@@ -84,13 +108,16 @@ export function validateInterval(minutes, seconds, offsetMinutes, offsetSeconds)
   }
   const m = minutes == null ? 0 : Number(minutes);
   const s = seconds == null ? 0 : Number(seconds);
-  if (!Number.isFinite(m) || m < 0 || !Number.isInteger(m)) {
+  if (!isPlainInteger(minutes, m)) {
     fail(`--minutes must be a non-negative integer (got '${String(minutes)}')`, 2);
   }
-  if (!Number.isFinite(s) || s < 0 || !Number.isInteger(s)) {
+  if (!isPlainInteger(seconds, s)) {
     fail(`--seconds must be a non-negative integer (got '${String(seconds)}')`, 2);
   }
   const total = m * 60 + s;
+  if (total > MAX_INTERVAL_SECONDS) {
+    fail(`interval too long: ${total}s; maximum is ${MAX_INTERVAL_SECONDS}s`, 2);
+  }
   const minSeconds = getMinIntervalSeconds();
   if (total < minSeconds) {
     const note = minSeconds >= 60
@@ -102,10 +129,10 @@ export function validateInterval(minutes, seconds, offsetMinutes, offsetSeconds)
   if (offsetSeconds === true) fail(`--offset-seconds requires a value`, 2);
   const om = offsetMinutes == null ? 0 : Number(offsetMinutes);
   const os = offsetSeconds == null ? 0 : Number(offsetSeconds);
-  if (!Number.isFinite(om) || om < 0 || !Number.isInteger(om)) {
+  if (!isPlainInteger(offsetMinutes, om)) {
     fail(`--offset-minutes must be a non-negative integer (got '${String(offsetMinutes)}')`, 2);
   }
-  if (!Number.isFinite(os) || os < 0 || !Number.isInteger(os)) {
+  if (!isPlainInteger(offsetSeconds, os)) {
     fail(`--offset-seconds must be a non-negative integer (got '${String(offsetSeconds)}')`, 2);
   }
   const value = { minutes: m, seconds: s, offset: { minutes: om, seconds: os } };
@@ -156,16 +183,17 @@ export function intervalCalendarForm(totalSeconds, offsetSeconds = 0) {
 }
 
 function nextCalendarFormAt(now, form) {
-  const t = new Date(now);
-  t.setSeconds(0, 0);
-  t.setMinutes(t.getMinutes() + 1);
-  // Walk real minutes forward; a day's worth always contains a match. This
-  // uses local wall-clock fields, like the backends do.
+  // Floor in UTC: setSeconds on a repeated local time snaps to the first occurrence.
+  let ms = Math.floor(now.getTime() / 60_000) * 60_000 + 60_000;
+  // Walk real minutes forward in UTC ms (setMinutes re-resolves the repeated
+  // DST hour to its first occurrence); a day's worth always contains a match.
+  // Local wall-clock fields are read per instant, like the backends do.
   for (let i = 0; i < 24 * 60 + 61; i++) {
-    if (form.minutes.includes(t.getMinutes()) && (form.hours === null || form.hours.includes(t.getHours()))) {
-      return t.toISOString();
+    const c = new Date(ms);
+    if (form.minutes.includes(c.getMinutes()) && (form.hours === null || form.hours.includes(c.getHours()))) {
+      return c.toISOString();
     }
-    t.setMinutes(t.getMinutes() + 1);
+    ms += 60_000;
   }
   return null;
 }
@@ -311,13 +339,13 @@ export function nextFireAt(schedule, now = new Date()) {
 
 // ─── Previous expected fire (used by `pi-tick doctor`) ───────────────────
 function prevCalendarFormAt(now, form) {
-  const t = new Date(now);
-  t.setSeconds(0, 0);
+  let ms = Math.floor(now.getTime() / 60_000) * 60_000;
   for (let i = 0; i < 24 * 60 + 61; i++) {
-    if (form.minutes.includes(t.getMinutes()) && (form.hours === null || form.hours.includes(t.getHours()))) {
-      return t.toISOString();
+    const c = new Date(ms);
+    if (form.minutes.includes(c.getMinutes()) && (form.hours === null || form.hours.includes(c.getHours()))) {
+      return c.toISOString();
     }
-    t.setMinutes(t.getMinutes() - 1);
+    ms -= 60_000;
   }
   return null;
 }

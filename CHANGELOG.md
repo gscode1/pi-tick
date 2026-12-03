@@ -15,6 +15,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `enable` adds the job's agent binary directory to the baked `PATH`; `doctor` reports a `missing-agent` problem when a claude or agy job's binary is not on `PATH`.
 
 ### Fixed
+- `pi-tick delete` no longer removes the worktree of a run that is still in flight (the run used to fail with a misleading "git not found" and save no branch) (#85).
+- A `--isolate worktree` run now holds the job's slot from the start, while its worktree is created, so a second run is refused and `kill`/`list` see the first (#85).
+- Worktree cleanup no longer runs a repo-wide `git worktree prune`, which unregistered the user's own linked worktrees whose directory was temporarily absent; only pi-tick's own registration is removed (#85).
+- The 7-day retention sweep no longer deletes a worktree that was kept because its work could not be saved to a branch (#85).
+- Transcripts: a stderr chunk arriving in the middle of a stdout JSON line no longer splices into it (which made `show` drop that turn); stderr is now written only as whole lines at stdout line boundaries (#87).
+- `show` no longer throws on a corrupt or too-new `jobs.json` when viewing a pi run; `show`/`log` find the run record of transcripts older than the last 5000 runs; a single over-long tool-result line now gets a `…(truncated)` marker (#87).
+- `help`: the `show --raw | jq` example strips the `event: ` prefix; `readTail` stats the open file descriptor instead of the path (#87).
+- A stop or `pi-tick kill` that arrived while the `--when` guard was running no longer starts the agent when the guard still passes: the run is recorded `guard_failed` (#86).
+- Output from a background descendant after the agent exited no longer relabels the finished run `idle_timeout` or `output_cap` (#86).
+- NUL bytes in `--when` guard output are dropped instead of making the spawn fail (`spawn_error`, retried every attempt) (#86).
+- A lock held longer than 5 s (a stalled fsync, a slow `crontab`) is no longer reaped while its owner process is alive, which could lose a concurrent catalog or crontab update (#94).
+- `pi-tick config set/unset` no longer overwrites an invalid `config.json` with defaults (it now fails and leaves the file alone), keeps keys written by a newer pi-tick, and takes a lock (#94).
+- The first-use creation of an empty `jobs.json` can no longer replace a catalog another process just wrote (#94).
+- The install lock gives up after 30 s but only became reapable after 60 s, so installs failed for up to a minute after a crash; it is now reapable after 20 s (#94).
+- `pi-tick kill` rejects ids that are not valid job ids (such as `../x`) (#94).
+- `--help`/`-h` after a subcommand (`pi-tick delete a1 --help`) now prints help instead of running the command (#89).
+- Unknown flags (`--enable`, `--retry`, `--timeout`) and extra positionals (`add --prompt summarize the git log`, `--enabled false`) are now usage errors (exit 2) instead of being silently ignored; so is a value on a boolean flag other than `true`/`false` (`run --manual=1` used to be a scheduler run that consumed a one-shot) (#89).
+- Prototype member names (`pi-tick constructor`, `add --agent constructor`) are now rejected as unknown subcommands/agents (#89).
+- cron: the `PATH` computed at `enable` is now baked into the crontab line (as launchd already did), so scheduled runs find tools under `~/.cargo/bin`, linuxbrew, npm-global or version-manager dirs (#92).
+- cron: BusyBox's `crontab -l` message for a missing crontab ("can't open ... No such file") counts as empty, so `enable`/`delete` work on a fresh Alpine account (#92).
+- cron: a backslash right before `%` in a path no longer lets cron see a bare `%`, and a newline in the node, CLI or logs path is refused instead of breaking the crontab line (#92).
+- `once`: `--at` in the second occurrence of a repeated DST fall-back hour is refused, since the scheduler would fire at the first occurrence and the run would be rejected as early (#93).
+- Next/previous fire times (`list`, `doctor`) for calendar-form intervals are correct inside the repeated DST hour (#93).
+- `list` no longer drops leftover seconds at one hour or more (`3630s` shows `1h 30s`, not `1h`) (#93).
+- The install no longer deletes your own files named like old pi-tick files (e.g. an `--on-complete` script `callback.mjs`) on every session start; the old flat layout is removed only on the first install into the versioned layout (#95).
+- `doctor` and `list` no longer flag a job overdue right after a run longer than its interval finishes; the overdue baseline now includes the last run's finish time (#95).
 - The CLI now waits for stdout/stderr to flush before exiting, so large output piped on macOS (`pi-tick list --json | jq`, `show --raw | ...`) is no longer truncated at 64 KiB; an early-closed reader (`| head`) no longer errors or hangs (#88).
 - `delete` with a wrong-case id (`Foo` for `foo`) no longer removes the real job's launchd plist on case-insensitive APFS: it refuses naming the real id, and orphan plist cleanup only matches exact on-disk file names (#90).
 - `--isolate worktree`: files created by `--setup` (e.g. a copied `.env`) are now unstaged before the run's commit, so they stay out of the branch even when the agent staged them itself with `git add -A` (#84).
@@ -23,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `extension_ui_request` dialogs (select/confirm/input/editor) are answered as cancelled instead of hanging until the wall timeout (#83).
 - A slash prompt with leading whitespace is sent left-trimmed, matching the mode decision, so it invokes the command (#83).
 - The stderr error signature now prefers a line containing "error"/"No API key" over a trailing path line (#83).
+- launchd interval jobs shorter than 10s now set `ThrottleInterval`, so `--seconds 5..9` fires at the requested cadence instead of being throttled to ~10s (#91)
+- `--minutes`/`--seconds` (and offsets) now accept only plain decimal integers and a total of at most 2147483647s; `1e20`, `0x5` or `40000000` minutes no longer render an invalid plist (#91)
 
 ## [0.4.0] - 2026-12-02
 

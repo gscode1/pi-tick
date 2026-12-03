@@ -76,7 +76,9 @@ export function activeOwnerId(rec) {
 }
 
 // A retry chain's record whose runner is alive: it holds the job's slot
-// whether or not an attempt's child is running right now.
+// whether or not an attempt's child is running right now. A `state:
+// "starting"` record (worktree isolation, before the agent spawns) is live on
+// the runner alone too; readActiveRun and killTree handle it.
 function isLiveChain(rec) {
   return !!rec && !rec.orphaned && Number.isInteger(rec.maxAttempts) && rec.maxAttempts > 1;
 }
@@ -206,7 +208,7 @@ function readOwnedRecord(jobId) {
 export function readActiveRun(jobId) {
   const rec = readOwnedRecord(jobId);
   if (!rec) return null;
-  if (isLiveChain(rec)) return rec;
+  if (isLiveChain(rec) || rec.state === "starting") return rec;
   const st = childState(rec);
   if (st.stale) { removeActiveFiles(jobId, activeOwnerId(rec)); return null; }
   return st.alive ? rec : null;
@@ -343,6 +345,9 @@ async function killTree(jobId, { graceMs = 5000, pollMs = 100 } = {}) {
   }
 
   const pid = rec.childPid;
+  if (rec.state === "starting" && !childState(rec).alive) {
+    return { ok: false, error: `run for '${jobId}' is still starting (no agent or setup process yet); retry in a moment` };
+  }
   if (!Number.isInteger(pid) || pid <= 0) {
     return {
       ok: false,

@@ -13,7 +13,7 @@ import { cmdLog } from "../extensions/tick/bin/commands/log.mjs";
 import { cmdShow } from "../extensions/tick/bin/commands/show.mjs";
 import { diagnoseJob } from "../extensions/tick/bin/commands/doctor.mjs";
 import { loadCatalog, findJob, appendJsonl } from "../extensions/tick/bin/catalog.mjs";
-import { getActiveRun } from "../extensions/tick/bin/run-registry.mjs";
+import { getActiveRun, killMarkerPath } from "../extensions/tick/bin/run-registry.mjs";
 import { tempDir } from "./_helpers.ts";
 
 const quiet = { write() { return true; } };
@@ -460,4 +460,43 @@ test("show prints the guard of a job that has one", async () => {
   const b = capture();
   cmdShow(["unguarded"], { stdout: b.stream, stderr: quiet as any });
   assert.doesNotMatch(b.text(), /guard \(--when\)/);
+});
+
+// ─── issue #86: guard lifecycle ─────────────────────────────────────────
+
+test("runJob: a kill request during a passing guard records guard_failed and starts no agent", async () => {
+  const { dir, options } = setup();
+  const marker = join(dir, "agent.done");
+  const job = await add(dir, "gk", { prompt: `touch ${marker}`, when: "sleep 1; exit 0" });
+  const run = runJob(job, "manual", options);
+  let active: any = null;
+  for (let i = 0; i < 40 && !active; i++) { await sleep(50); active = getActiveRun("gk"); }
+  assert.ok(active);
+  // The marker alone (not the guard's death) is what `pi-tick kill` leaves behind when the guard passes anyway.
+  writeFileSync(killMarkerPath("gk", active.runId), JSON.stringify({ requestedAt: Date.now() }));
+  const res: any = await run;
+  assert.equal(res.reason, "guard_failed");
+  assert.equal(res.error, "guard killed");
+  assert.equal(existsSync(marker), false);
+});
+
+test("runJob: a guard stdout containing NUL still runs the job", async () => {
+  const { dir, options } = setup();
+  const out = join(dir, "out.txt");
+  const job = await add(dir, "nul", { prompt: `printf %s "$PI_TICK_WHEN_STDOUT" > ${out}`, when: `printf 'a\\0b'` });
+  const res: any = await runJob(job, "manual", options);
+  assert.equal(res.exitCode, 0);
+  assert.equal(readFileSync(out, "utf8"), "ab");
+});
+
+test("runJob: output from a lingering descendant after the child exited does not relabel the run", async () => {
+  const { dir, options } = setup();
+  const idle = await add(dir, "late-idle", { prompt: "(sleep 0.1; echo late; sleep 1) & exit 0", idleTimeoutMs: 300 });
+  const r1: any = await runJob(idle, "manual", options);
+  assert.equal(r1.exitCode, 0);
+  const cap = await add(dir, "late-cap", {
+    prompt: "(sleep 0.2; head -c 5000 /dev/zero | tr '\\0' x; sleep 1) & echo ok; exit 0", maxOutputBytes: 1000,
+  });
+  const r2: any = await runJob(cap, "manual", options);
+  assert.equal(r2.exitCode, 0);
 });

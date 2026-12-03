@@ -55,6 +55,9 @@ function ms(iso) {
 function overdueProblem(job, now) {
   const baseline = Math.max(
     ms(job.lastRun?.startedAt) ?? 0,
+    // A run longer than the period refuses the overlapping fires, so only its
+    // end proves the scheduler is not behind.
+    ms(job.lastRun?.finishedAt) ?? 0,
     ms(job.lastSkippedAt) ?? 0, // a guard skip is a fire
     ms(job.registration?.registeredAt ?? job.updatedAt ?? job.createdAt) ?? 0,
   );
@@ -215,7 +218,7 @@ async function fixJob(result) {
 }
 
 export async function cmdDoctor(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["fix","json"], positionals: 1 });
   const wantJson = flags.json === true || flags.json === "true";
   const wantFix = flags.fix === true || flags.fix === "true";
   const id = flags._[0];
