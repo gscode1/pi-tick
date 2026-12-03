@@ -2785,3 +2785,65 @@ test("cmdShow renders command-job output verbatim even when the run record is mi
     } finally { teardownEnv(env); }
   });
 });
+
+// Issue #88 — the CLI must not drop queued stdout when exiting into a pipe.
+async function seedBigCatalog(dir: string) {
+  const catMod = await import(new URL("../extensions/tick/bin/catalog.mjs", import.meta.url).pathname);
+  const cat = catMod.loadCatalog();
+  for (let i = 0; i < 60; i++) {
+    cat.jobs.push({
+      id: `big-${i}`, prompt: "x".repeat(2000), cwd: dir,
+      schedule: { kind: "interval", value: { minutes: 1, seconds: 0 } },
+      enabled: true, model: null, createdAt: "x", updatedAt: "x", lastRun: null,
+    });
+  }
+  catMod.saveCatalog(cat);
+}
+
+test("CLI delivers >64KiB of stdout intact to a slow pipe reader (#88)", async () => {
+  const { spawn } = await import("node:child_process");
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, () => seedBigCatalog(dir));
+      const cliPath = new URL("../extensions/tick/bin/pi-tick.mjs", import.meta.url).pathname;
+      // The CLI writes into a real OS pipe whose reader (`cat`) only starts
+      // after a delay, like `pi-tick list --json | (sleep 1; jq)`.
+      const child = spawn("/bin/sh", ["-c", '"$PT_NODE" "$PT_CLI" list --json | (sleep 1; cat)'], {
+        env: { ...process.env, ...env, PT_NODE: process.execPath, PT_CLI: cliPath },
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      const chunks: Buffer[] = [];
+      child.stdout.on("data", (c) => chunks.push(c));
+      const exited = new Promise<number | null>((r) => child.on("close", r));
+      const code = await exited;
+      const out = Buffer.concat(chunks).toString("utf8");
+      assert.equal(code, 0);
+      assert.ok(out.length > 65536, `expected >64KiB, got ${out.length}`);
+      assert.doesNotThrow(() => JSON.parse(out));
+    } finally { teardownEnv(env); }
+  });
+});
+
+test("CLI exits promptly without crashing when the pipe reader closes early (#88)", async () => {
+  const { spawn } = await import("node:child_process");
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, () => seedBigCatalog(dir));
+      const cliPath = new URL("../extensions/tick/bin/pi-tick.mjs", import.meta.url).pathname;
+      let stderr = "";
+      const child = spawn(process.execPath, [cliPath, "list", "--json"], {
+        env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
+      });
+      child.stderr.on("data", (c) => { stderr += c; });
+      const exited = new Promise<number | null>((r) => child.on("close", r));
+      child.stdout.once("data", () => child.stdout.destroy()); // like `| head -c1`
+      const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+      const code = await exited;
+      clearTimeout(timer);
+      assert.notEqual(code, null, "CLI hung and had to be killed");
+      assert.doesNotMatch(stderr, /EPIPE|Unhandled/);
+    } finally { teardownEnv(env); }
+  });
+});
