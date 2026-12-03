@@ -19,7 +19,7 @@ import { getActiveRun, isPidAlive, killActiveRun } from "../extensions/tick/bin/
 import { loadConfig, saveConfig, PiTickError } from "../extensions/tick/bin/catalog.mjs";
 import { configFile } from "../extensions/tick/bin/paths.mjs";
 import { extractStderrSignature, extractTaskflowFailure } from "../extensions/tick/bin/runner.mjs";
-import { launchdBackend, renderPlist } from "../extensions/tick/bin/backends/launchd.mjs";
+import { launchdBackend, renderPlist, exactPlistFiles } from "../extensions/tick/bin/backends/launchd.mjs";
 import { cronBackend } from "../extensions/tick/bin/backends/cron.mjs";
 import { withTempDir, setupEnv, withEnv, teardownEnv, writeStub, readStubLog } from "./_helpers.ts";
 import { join, sep, dirname } from "node:path";
@@ -658,6 +658,64 @@ test("cmdDelete on a missing job is idempotent (exit 0)", async () => {
       assert.match(err, /no such job/);
     } finally {
       teardownEnv(env);
+    }
+  });
+});
+
+// Issue #90: on case-insensitive APFS `delete Foo` used to unlink job foo's plist.
+test("cmdDelete with a wrong-case id refuses and leaves the real job's plist (#90)", async () => {
+  await withTempDir(async (dir) => {
+    const plistDir = join(dir, "agents");
+    const env = setupEnv({ dataDir: dir, plistDir });
+    writeStub(env, "launchctl", stubbedLaunchctl(), { log: "launchctl.log" });
+    try {
+      mkdirSync(plistDir, { recursive: true });
+      await withEnv(env, () => cmdAdd(["foo", "--prompt", "x", "--cwd", "/tmp", "--kind", "daily", "--time", "09:00"], { stdout: process.stdout as any, stderr: process.stderr as any }));
+      const plist = join(plistDir, "dev.pi.tick.foo.plist");
+      writeFileSync(plist, "<plist/>");
+      await withLaunchdBackend(() => withEnv(env, () => cmdDelete(["Foo"], { stdout: process.stdout as any, stderr: process.stderr as any }))).then(
+        () => assert.fail("expected refusal"),
+        (err) => {
+          assert.ok(err instanceof PiTickError);
+          assert.notEqual(err.code, 0);
+          assert.match(err.message, /did you mean 'foo'/);
+        },
+      );
+      assert.ok(existsSync(plist), "plist untouched");
+      assert.equal(JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs.length, 1);
+      assert.equal(readStubLog(env, "launchctl.log"), "", "launchctl not called");
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
+
+test("exactPlistFiles only matches the exact-case file name (#90)", async () => {
+  await withTempDir(async (dir) => {
+    const plistDir = join(dir, "agents");
+    mkdirSync(plistDir, { recursive: true });
+    writeFileSync(join(plistDir, "dev.pi.tick.foo.plist"), "x");
+    writeFileSync(join(plistDir, "dev.pi.tick.foo.plist.disabled"), "x");
+    const saved = process.env.PI_TICK_PLIST_DIR;
+    process.env.PI_TICK_PLIST_DIR = plistDir;
+    try {
+      assert.equal(exactPlistFiles("Foo").length, 0);
+      assert.deepEqual(exactPlistFiles("foo").map((p: string) => p.split(sep).pop()), ["dev.pi.tick.foo.plist", "dev.pi.tick.foo.plist.disabled"]);
+      // unregisterAndDelete for a wrong-case id must not unlink anything, even
+      // on a case-insensitive filesystem (the files are found by exact name only).
+      const savedPath = process.env.PATH;
+      const env = setupEnv({ dataDir: dir, plistDir });
+      writeStub(env, "launchctl", stubbedLaunchctl(), { log: "launchctl.log" });
+      process.env.PATH = env.PATH;
+      try {
+        await launchdBackend.unregisterAndDelete("Foo");
+      } finally {
+        process.env.PATH = savedPath;
+        teardownEnv(env);
+      }
+      assert.equal(exactPlistFiles("foo").length, 2);
+    } finally {
+      if (saved === undefined) delete process.env.PI_TICK_PLIST_DIR; else process.env.PI_TICK_PLIST_DIR = saved;
     }
   });
 });

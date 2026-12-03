@@ -100,7 +100,8 @@ export function usage(raw) {
 // marker is still recognised from its head so RPC stdin gets closed instead of
 // the job hanging to the wall timeout. Returns a line for the lifecycle, or null.
 export function onOversizedLine(head) {
-  return /^\s*\{\s*"type"\s*:\s*"agent_end"/.test(head.slice(0, 256)) ? '{"type":"agent_end"}' : null;
+  const endType = /^\s*\{\s*"type"\s*:\s*"(agent_end|agent_settled)"/.exec(head.slice(0, 256))?.[1];
+  return endType ? `{"type":"${endType}"}` : null;
 }
 
 // What `pi-tick show` prints for a transcript: `events` are its parsed JSON
@@ -164,10 +165,15 @@ export function eventShowsTool(evt) {
 // Keeps a slash-command job's (--mode rpc) stdin open until the assistant
 // turn finishes — closing it right after the prompt only proves pi
 // accepted the command, yielding an instant exit 0 with a tiny transcript.
-// `agent_end` closes stdin directly; a `response`/prompt event with no
+// `agent_settled` (pi: no retry, compaction or queued continuation remains)
+// closes stdin; for pi versions that never emit it, a final `agent_end`
+// closes it after a short grace unless more work starts. A `response`/prompt
+// event with no
 // subsequent `agent_start` within 250ms (a command that never dispatched
 // to the agent, e.g. a built-in slash command) falls back to closing it
-// too. Also tracks usage/final-text from message_end events, which the
+// too. A rejected prompt (`response`/prompt with success:false) fails the run
+// and closes stdin, and `extension_ui_request` dialogs are answered as
+// cancelled (nobody is there to answer them). Also tracks usage/final-text from message_end events, which the
 // run record needs.
 //
 // For retries (issue #62) it also latches, for the WHOLE child lifetime:
@@ -175,10 +181,14 @@ export function eventShowsTool(evt) {
 //    agent_end with willRetry, since pi's own retry does not undo a tool call;
 //  - whether every line parsed: a line that is not JSON may hide an event, so
 //    "no tool evidence" can no longer be trusted.
+const SETTLE_GRACE_MS = 1000;
+const RPC_UI_DIALOGS = new Set(["select", "confirm", "input", "editor"]);
+
 export function createRpcLifecycle(plan, child) {
   const isSlashCommand = plan.stdin === "rpc";
   let agentStarted = false;
   let closeTimer = null;
+  let settleTimer = null;
   let lastUsage = null;
   let finalText = null;
   let finalError = null;
@@ -191,21 +201,47 @@ export function createRpcLifecycle(plan, child) {
     }
   };
 
+  const cancelSettleTimer = () => {
+    if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+  };
+
   const handleEvent = (evt) => {
     if (!evt || typeof evt.type !== "string") return;
     if (!toolEvidence && eventShowsTool(evt)) toolEvidence = true;
     if (evt.type === "agent_start") {
       agentStarted = true;
       if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      cancelSettleTimer();
     }
-    // pi emits agent_end with willRetry when it is about to retry the turn
-    // (e.g. after a transient provider error); closing stdin then would cut
-    // the retry off. Only the final agent_end closes it.
-    if (evt.type === "agent_end" && !evt.willRetry) closeStdin();
-    if (evt.type === "response" && evt.command === "prompt" && isSlashCommand) {
+    // agent_end is not the end of the work: pi can retry (willRetry) or run
+    // queued follow-ups after it. pi's real end marker is agent_settled, which
+    // closes stdin. Older pi versions never emit it, so a final agent_end
+    // (no willRetry) arms a grace timer as a fallback; pi starts any follow-up
+    // (agent_start) right after agent_end, which cancels the timer, and
+    // agent_settled normally follows within milliseconds.
+    if (evt.type === "agent_settled") { cancelSettleTimer(); closeStdin(); }
+    if (evt.type === "agent_end" && !evt.willRetry && !settleTimer) {
+      settleTimer = setTimeout(() => { settleTimer = null; closeStdin(); }, SETTLE_GRACE_MS);
+    }
+    if (evt.type === "response" && evt.command === "prompt" && evt.success === false && isSlashCommand) {
+      // pi rejected the prompt (no API key, auth, ...) and then exits 0: fail the run.
+      finalError = String(evt.error || "prompt rejected");
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      cancelSettleTimer();
+      closeStdin();
+    } else if (evt.type === "response" && evt.command === "prompt" && isSlashCommand) {
       closeTimer = setTimeout(() => {
         if (!agentStarted) closeStdin();
       }, 250);
+    }
+    // RPC mode reports hasUI, so dialog methods block until answered; there is
+    // no human, so cancel them. Other methods (notify, setStatus, ...) are
+    // fire-and-forget and need no reply.
+    if (evt.type === "extension_ui_request" && isSlashCommand && evt.id != null && RPC_UI_DIALOGS.has(evt.method)
+        && child.stdin && !child.stdin.destroyed) {
+      try {
+        child.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: evt.id, cancelled: true })}\n`);
+      } catch { /* pipe already gone */ }
     }
     if (evt.type === "message_end" && evt.message) {
       if (evt.message.usage) lastUsage = evt.message.usage;
@@ -238,7 +274,9 @@ export function createRpcLifecycle(plan, child) {
     writePrompt: (prompt) => {
       if (isSlashCommand && child.stdin && !child.stdin.destroyed) {
         try {
-          child.stdin.write(`${JSON.stringify({ type: "prompt", message: prompt })}\n`);
+          // pi only treats text starting with "/" as a command and the mode was
+          // chosen from the left-trimmed prompt, so send it left-trimmed too.
+          child.stdin.write(`${JSON.stringify({ type: "prompt", message: String(prompt).trimStart() })}\n`);
         } catch { /* pipe already gone; the 'error' listener handles async EPIPE */ }
       }
     },
@@ -249,6 +287,7 @@ export function createRpcLifecycle(plan, child) {
     },
     clear: () => {
       if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      cancelSettleTimer();
     },
     getLastUsage: () => lastUsage,
     getFinalText: () => finalText,

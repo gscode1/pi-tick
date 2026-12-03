@@ -129,7 +129,10 @@ export function extractStderrSignature(stderrBuf) {
   // startup notices at the TOP of stderr before the actual crash; a
   // top-down fallback scan picked up the warning and masked the real
   // failure (issue #51). The actual exception/throw is always at or near
-  // the end of the buffer.
+  // the end of the buffer. A line that names the failure ("error", "No API
+  // key") wins over a trailing usage/docs-path line (issue #83).
+  const meaningful = lines.map((l) => l.trim()).filter((l) => !/^at\s/.test(l) && /\b(?:error|no api key)\b/i.test(l));
+  if (meaningful.length > 0) return meaningful[meaningful.length - 1];
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
     const trimmed = line.trim();

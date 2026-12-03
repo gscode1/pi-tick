@@ -74,7 +74,7 @@ test("runJob: an agent_end line larger than 1MB still closes RPC stdin and is pa
     type: "message_end",
     message: { role: "assistant", content: [{ type: "text", text: "x".repeat(3 * 1024 * 1024) }], stopReason: "error", errorMessage: "boom" },
   });
-  const agentEnd = JSON.stringify({ type: "agent_end", messages: [{ pad: "y".repeat(2 * 1024 * 1024) }] });
+  const agentEnd = JSON.stringify({ type: "agent_settled", messages: [{ pad: "y".repeat(2 * 1024 * 1024) }] });
   // deliver in 64KB chunks, as a pipe would
   for (const line of [evt, agentEnd]) {
     const buf = Buffer.from(line + "\n");
@@ -89,7 +89,7 @@ test("runJob: an agent_end line larger than 1MB still closes RPC stdin and is pa
 test("runJob: a line past the hard cap is discarded but an overflowed agent_end still ends the turn", async () => {
   const child = mockChild();
   const p = runner.runJob(job("huge-line", { prompt: "/cmd" }), "manual", opts({ spawnFn: () => child }));
-  const head = Buffer.from('{"type":"agent_end","messages":["');
+  const head = Buffer.from('{"type":"agent_settled","messages":["');
   child.stdout.emit("data", head);
   const chunk = Buffer.alloc(8 * 1024 * 1024, "z");
   for (let i = 0; i < 9; i++) child.stdout.emit("data", chunk); // 72MB > 64MB cap
@@ -246,4 +246,21 @@ test("a dead runner with a recycled child pid (start time mismatch) is not treat
     assert.equal(res.ok, false);
     assert.ok(alive(victim.pid!), "unrelated process untouched");
   } finally { if (alive(victim.pid!)) process.kill(victim.pid!, "SIGKILL"); }
+});
+
+// ── issue #83: slash-command (RPC) jobs ──
+test("runJob: a rejected RPC prompt response fails the run with pi error (exit 0)", async () => {
+  const child = mockChild();
+  const p = runner.runJob(job("rpc-rejected", { prompt: "/cmd" }), "manual", opts({ spawnFn: () => child }));
+  child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "response", command: "prompt", success: false, error: "No API key found" }) + "\n"));
+  assert.equal(child.stdin.ended, 1, "stdin closed after the rejection");
+  child.emit("close", 0, null);
+  const res = await p;
+  assert.notEqual(res.reason, "ok");
+  assert.match(String(res.error), /No API key found/);
+});
+
+test("extractStderrSignature prefers a line naming the error over a trailing path line", () => {
+  const buf = "No API key found for anthropic.\n\nUse /login or set an API key.\nSee docs: /usr/lib/node_modules/pi/docs/providers.md\n";
+  assert.equal(runner.extractStderrSignature(buf), "No API key found for anthropic.");
 });

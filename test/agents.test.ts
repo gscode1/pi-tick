@@ -89,14 +89,68 @@ function lifecycle(isSlashCommand = true) {
 }
 const text = (t: string) => [{ type: "text", text: t }];
 
-test("pi lifecycle: agent_end with willRetry keeps RPC stdin open; the final agent_end closes it", () => {
+test("pi lifecycle: agent_end (even with willRetry) keeps RPC stdin open; agent_settled closes it", () => {
   const { stdin, send } = lifecycle();
   send({ type: "agent_start" });
   send({ type: "agent_end", willRetry: true });
   assert.equal(stdin.ended, 0);
   send({ type: "agent_start" });
   send({ type: "agent_end" });
+  assert.equal(stdin.ended, 0, "agent_end alone does not close stdin synchronously");
+  send({ type: "agent_settled" });
   assert.equal(stdin.ended, 1);
+});
+
+test("pi lifecycle: without agent_settled a final agent_end closes stdin after a grace; a new agent_start cancels it", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const a = lifecycle();
+  a.send({ type: "agent_start" });
+  a.send({ type: "agent_end" });
+  t.mock.timers.tick(500);
+  assert.equal(a.stdin.ended, 0);
+  a.send({ type: "agent_start" }); // queued follow-up
+  t.mock.timers.tick(5000);
+  assert.equal(a.stdin.ended, 0, "follow-up work cancelled the fallback close");
+  a.send({ type: "agent_end" });
+  t.mock.timers.tick(1000);
+  assert.equal(a.stdin.ended, 1);
+  const b = lifecycle();
+  b.send({ type: "agent_end", willRetry: true });
+  t.mock.timers.tick(5000);
+  assert.equal(b.stdin.ended, 0, "willRetry never arms the fallback");
+});
+
+test("pi lifecycle: a rejected prompt response fails the run and closes stdin", () => {
+  const { rpc, stdin, send } = lifecycle();
+  send({ type: "response", command: "prompt", success: false, error: "No API key found for anthropic" });
+  assert.equal(rpc.getFinalError(), "No API key found for anthropic");
+  assert.equal(stdin.ended, 1);
+  const ok = lifecycle();
+  ok.send({ type: "response", command: "prompt", success: true });
+  assert.equal(ok.rpc.getFinalError(), null);
+  ok.rpc.clear();
+});
+
+test("pi lifecycle: extension_ui_request dialogs are answered as cancelled; fire-and-forget ones are not", () => {
+  const writes: string[] = [];
+  const stdin = { destroyed: false, write: (s: string) => { writes.push(s); }, end() {} };
+  const rpc = createRpcLifecycle({ stdin: "rpc" }, { stdin });
+  for (const method of ["select", "confirm", "input", "editor"]) {
+    rpc.handleLine(JSON.stringify({ type: "extension_ui_request", id: `id-${method}`, method }));
+  }
+  rpc.handleLine(JSON.stringify({ type: "extension_ui_request", id: "n1", method: "notify", message: "hi" }));
+  rpc.handleLine(JSON.stringify({ type: "extension_ui_request", id: "n2", method: "setStatus" }));
+  assert.deepEqual(writes.map((w) => JSON.parse(w)), ["select", "confirm", "input", "editor"].map((m) => (
+    { type: "extension_ui_response", id: `id-${m}`, cancelled: true })));
+  assert.ok(writes.every((w) => w.endsWith("\n")));
+});
+
+test("pi lifecycle: writePrompt sends the prompt left-trimmed, matching the slash-mode decision", () => {
+  const writes: string[] = [];
+  const stdin = { destroyed: false, write: (s: string) => { writes.push(s); }, end() {} };
+  const rpc = createRpcLifecycle({ stdin: "rpc" }, { stdin });
+  rpc.writePrompt("  \n /skill:review now ");
+  assert.deepEqual(JSON.parse(writes[0]), { type: "prompt", message: "/skill:review now " });
 });
 
 for (const stopReason of ["aborted", "toolUse"]) {
