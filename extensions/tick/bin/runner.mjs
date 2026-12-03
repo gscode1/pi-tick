@@ -180,6 +180,7 @@ function createRunControls(child, { timeoutMs, idleTimeoutMs, killGraceMs }) {
   let escalationTimer = null;
   let idleTimer = null;
   let wallTimer = null;
+  let exited = false;
 
   // Signal the child's whole process group (it's spawned detached, so its
   // pid doubles as its process-group id) so any descendants IT spawned die
@@ -195,7 +196,7 @@ function createRunControls(child, { timeoutMs, idleTimeoutMs, killGraceMs }) {
   };
 
   const killChild = (reason) => {
-    if (killed) return;
+    if (killed || exited) return;
     killed = true;
     killReason = reason;
     // Arm the escalation timer BEFORE signalling: a child that closes
@@ -210,7 +211,7 @@ function createRunControls(child, { timeoutMs, idleTimeoutMs, killGraceMs }) {
   };
 
   const resetIdleTimer = () => {
-    if (idleTimeoutMs <= 0) return;
+    if (idleTimeoutMs <= 0 || exited) return;
     clearIdleTimer();
     idleTimer = setTimeout(() => killChild("idle_timeout"), clampDelay(idleTimeoutMs));
   };
@@ -229,8 +230,11 @@ function createRunControls(child, { timeoutMs, idleTimeoutMs, killGraceMs }) {
   // The child process has exited: the wall/idle limits no longer apply (a
   // run that already finished must not be relabelled `timeout` while a
   // lingering descendant keeps a pipe open). The SIGKILL escalation stays
-  // armed so descendants that ignored SIGTERM still get killed.
+  // armed so descendants that ignored SIGTERM still get killed. Late output
+  // from such a descendant must not re-arm the idle timer or trip the output
+  // cap either, hence `exited`.
   const onChildExit = () => {
+    exited = true;
     if (wallTimer) { clearTimeout(wallTimer); wallTimer = null; }
     clearIdleTimer();
   };
@@ -513,9 +517,11 @@ async function runGuardPhase(job, { runId, startedAt, triggerKind, env, agent, o
         } catch { /* best effort */ }
       },
     });
-    if (guard.outcome === "pass") return { run: true, stdout: guard.stdout };
-
+    // A stop/kill that arrived while the guard ran must not start the agent,
+    // even though the guard itself passed.
     const killed = readKillRequest(job.id, runId) !== null;
+    if (guard.outcome === "pass" && !terminated && !killed) return { run: true, stdout: guard.stdout };
+
     const finishedAt = new Date().toISOString();
     const skipped = guard.outcome === "skip";
     const record = {

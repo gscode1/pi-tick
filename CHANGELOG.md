@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A stop or `pi-tick kill` that arrived while the `--when` guard was running no longer starts the agent when the guard still passes: the run is recorded `guard_failed` (#86).
+- Output from a background descendant after the agent exited no longer relabels the finished run `idle_timeout` or `output_cap` (#86).
+- NUL bytes in `--when` guard output are dropped instead of making the spawn fail (`spawn_error`, retried every attempt) (#86).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
