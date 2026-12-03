@@ -130,6 +130,19 @@ test("isolate: changes end up on tick/<id>/<runId> with a commit and diffstat; t
   assert.equal(git(repo, "rev-parse", "main"), baseSha);
 });
 
+test("isolate: setup-created files the agent staged itself stay out of the commit (#84)", async () => {
+  const { repo, options } = setup();
+  const job = await add(repo, "staged", `echo two >> a.txt; echo 'edited again' >> 'my env.txt'; git add -A; echo more >> 'my env.txt'`, {
+    setup: `echo SECRET=1 > .env; echo s > 'my env.txt'; mkdir -p cache; echo c > cache/x`,
+  });
+  const res: any = await runJob(job, "manual", options);
+  assert.equal(res.exitCode, 0);
+  assert.ok(res.branch, "branch created");
+  const files = git(repo, "ls-tree", "-r", "--name-only", res.branch).split("\n");
+  assert.deepEqual(files, [".gitignore", "a.txt", "sub/b.txt"]);
+  assert.equal(git(repo, "show", `${res.branch}:a.txt`), "one\ntwo");
+});
+
 test("isolate: no changes means no branch (but the record still says what was isolated)", async () => {
   const { dir, repo, options } = setup();
   const job = await add(repo, "idle", `true`);

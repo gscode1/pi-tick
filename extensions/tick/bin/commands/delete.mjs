@@ -1,13 +1,13 @@
 // commands/delete.mjs — `pi-tick delete <id>`.
 
-import { ensureDataDirs, loadCatalog, findJob, withCatalogLock, saveCatalog, cleanupJobArtifacts, loadConfig } from "../catalog.mjs";
+import { ensureDataDirs, loadCatalog, findJob, findJobIgnoreCase, withCatalogLock, saveCatalog, cleanupJobArtifacts, loadConfig } from "../catalog.mjs";
 import { ISOLATE_WORKTREE, worktreeRootCandidates, cleanupWorktreeLeftovers, listTickBranches } from "../worktree.mjs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
 import { validateId } from "../validate.mjs";
 import { existsSync } from "node:fs";
 import { activeBackend } from "../backend-info.mjs";
-import { plistPath, disabledPlistPath } from "../backends/launchd.mjs";
+import { exactPlistFiles } from "../backends/launchd.mjs";
 
 export async function cmdDelete(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
   const flags = parseFlags(argv);
@@ -28,7 +28,11 @@ export async function cmdDelete(argv, { stdout = process.stdout, stderr = proces
     // Orphan cleanup (launchd): no catalog entry, but plist files for exactly
     // this id remain (e.g. from an older delete). Remove only those.
     const backend = activeBackend();
-    if (backend.name === "launchd" && (existsSync(plistPath(id)) || existsSync(disabledPlistPath(id)))) {
+    // Job ids are case-sensitive but default APFS is not: `Foo` must never
+    // clean up (or be mistaken for) job `foo`'s files.
+    const similar = findJobIgnoreCase(pre, id);
+    if (similar) fail(`no such job '${id}'; did you mean '${similar.id}'? (ids are case-sensitive; nothing deleted)`, 1);
+    if (backend.name === "launchd" && exactPlistFiles(id).length > 0) {
       const r = await backend.unregisterAndDelete(id);
       if (!r.ok) fail(r.error, 1);
       stdout.write(`no such job '${id}' in catalog; removed orphan launchd plist file(s)\n`);

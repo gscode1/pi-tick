@@ -19,7 +19,7 @@ import { getActiveRun, isPidAlive, killActiveRun } from "../extensions/tick/bin/
 import { loadConfig, saveConfig, PiTickError } from "../extensions/tick/bin/catalog.mjs";
 import { configFile } from "../extensions/tick/bin/paths.mjs";
 import { extractStderrSignature, extractTaskflowFailure } from "../extensions/tick/bin/runner.mjs";
-import { launchdBackend, renderPlist } from "../extensions/tick/bin/backends/launchd.mjs";
+import { launchdBackend, renderPlist, exactPlistFiles } from "../extensions/tick/bin/backends/launchd.mjs";
 import { cronBackend } from "../extensions/tick/bin/backends/cron.mjs";
 import { withTempDir, setupEnv, withEnv, teardownEnv, writeStub, readStubLog } from "./_helpers.ts";
 import { join, sep, dirname } from "node:path";
@@ -658,6 +658,64 @@ test("cmdDelete on a missing job is idempotent (exit 0)", async () => {
       assert.match(err, /no such job/);
     } finally {
       teardownEnv(env);
+    }
+  });
+});
+
+// Issue #90: on case-insensitive APFS `delete Foo` used to unlink job foo's plist.
+test("cmdDelete with a wrong-case id refuses and leaves the real job's plist (#90)", async () => {
+  await withTempDir(async (dir) => {
+    const plistDir = join(dir, "agents");
+    const env = setupEnv({ dataDir: dir, plistDir });
+    writeStub(env, "launchctl", stubbedLaunchctl(), { log: "launchctl.log" });
+    try {
+      mkdirSync(plistDir, { recursive: true });
+      await withEnv(env, () => cmdAdd(["foo", "--prompt", "x", "--cwd", "/tmp", "--kind", "daily", "--time", "09:00"], { stdout: process.stdout as any, stderr: process.stderr as any }));
+      const plist = join(plistDir, "dev.pi.tick.foo.plist");
+      writeFileSync(plist, "<plist/>");
+      await withLaunchdBackend(() => withEnv(env, () => cmdDelete(["Foo"], { stdout: process.stdout as any, stderr: process.stderr as any }))).then(
+        () => assert.fail("expected refusal"),
+        (err) => {
+          assert.ok(err instanceof PiTickError);
+          assert.notEqual(err.code, 0);
+          assert.match(err.message, /did you mean 'foo'/);
+        },
+      );
+      assert.ok(existsSync(plist), "plist untouched");
+      assert.equal(JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs.length, 1);
+      assert.equal(readStubLog(env, "launchctl.log"), "", "launchctl not called");
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
+
+test("exactPlistFiles only matches the exact-case file name (#90)", async () => {
+  await withTempDir(async (dir) => {
+    const plistDir = join(dir, "agents");
+    mkdirSync(plistDir, { recursive: true });
+    writeFileSync(join(plistDir, "dev.pi.tick.foo.plist"), "x");
+    writeFileSync(join(plistDir, "dev.pi.tick.foo.plist.disabled"), "x");
+    const saved = process.env.PI_TICK_PLIST_DIR;
+    process.env.PI_TICK_PLIST_DIR = plistDir;
+    try {
+      assert.equal(exactPlistFiles("Foo").length, 0);
+      assert.deepEqual(exactPlistFiles("foo").map((p: string) => p.split(sep).pop()), ["dev.pi.tick.foo.plist", "dev.pi.tick.foo.plist.disabled"]);
+      // unregisterAndDelete for a wrong-case id must not unlink anything, even
+      // on a case-insensitive filesystem (the files are found by exact name only).
+      const savedPath = process.env.PATH;
+      const env = setupEnv({ dataDir: dir, plistDir });
+      writeStub(env, "launchctl", stubbedLaunchctl(), { log: "launchctl.log" });
+      process.env.PATH = env.PATH;
+      try {
+        await launchdBackend.unregisterAndDelete("Foo");
+      } finally {
+        process.env.PATH = savedPath;
+        teardownEnv(env);
+      }
+      assert.equal(exactPlistFiles("foo").length, 2);
+    } finally {
+      if (saved === undefined) delete process.env.PI_TICK_PLIST_DIR; else process.env.PI_TICK_PLIST_DIR = saved;
     }
   });
 });
@@ -2724,6 +2782,68 @@ test("cmdShow renders command-job output verbatim even when the run record is mi
       await withEnv(env, () => cmdShow(["cj", "--no-meta"], c.io));
       assert.match(c.o.out, /hello plain output/);
       assert.doesNotMatch(c.o.out, /no renderable content/);
+    } finally { teardownEnv(env); }
+  });
+});
+
+// Issue #88 — the CLI must not drop queued stdout when exiting into a pipe.
+async function seedBigCatalog(dir: string) {
+  const catMod = await import(new URL("../extensions/tick/bin/catalog.mjs", import.meta.url).pathname);
+  const cat = catMod.loadCatalog();
+  for (let i = 0; i < 60; i++) {
+    cat.jobs.push({
+      id: `big-${i}`, prompt: "x".repeat(2000), cwd: dir,
+      schedule: { kind: "interval", value: { minutes: 1, seconds: 0 } },
+      enabled: true, model: null, createdAt: "x", updatedAt: "x", lastRun: null,
+    });
+  }
+  catMod.saveCatalog(cat);
+}
+
+test("CLI delivers >64KiB of stdout intact to a slow pipe reader (#88)", async () => {
+  const { spawn } = await import("node:child_process");
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, () => seedBigCatalog(dir));
+      const cliPath = new URL("../extensions/tick/bin/pi-tick.mjs", import.meta.url).pathname;
+      // The CLI writes into a real OS pipe whose reader (`cat`) only starts
+      // after a delay, like `pi-tick list --json | (sleep 1; jq)`.
+      const child = spawn("/bin/sh", ["-c", '"$PT_NODE" "$PT_CLI" list --json | (sleep 1; cat)'], {
+        env: { ...process.env, ...env, PT_NODE: process.execPath, PT_CLI: cliPath },
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      const chunks: Buffer[] = [];
+      child.stdout.on("data", (c) => chunks.push(c));
+      const exited = new Promise<number | null>((r) => child.on("close", r));
+      const code = await exited;
+      const out = Buffer.concat(chunks).toString("utf8");
+      assert.equal(code, 0);
+      assert.ok(out.length > 65536, `expected >64KiB, got ${out.length}`);
+      assert.doesNotThrow(() => JSON.parse(out));
+    } finally { teardownEnv(env); }
+  });
+});
+
+test("CLI exits promptly without crashing when the pipe reader closes early (#88)", async () => {
+  const { spawn } = await import("node:child_process");
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, () => seedBigCatalog(dir));
+      const cliPath = new URL("../extensions/tick/bin/pi-tick.mjs", import.meta.url).pathname;
+      let stderr = "";
+      const child = spawn(process.execPath, [cliPath, "list", "--json"], {
+        env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
+      });
+      child.stderr.on("data", (c) => { stderr += c; });
+      const exited = new Promise<number | null>((r) => child.on("close", r));
+      child.stdout.once("data", () => child.stdout.destroy()); // like `| head -c1`
+      const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+      const code = await exited;
+      clearTimeout(timer);
+      assert.notEqual(code, null, "CLI hung and had to be killed");
+      assert.doesNotMatch(stderr, /EPIPE|Unhandled/);
     } finally { teardownEnv(env); }
   });
 });
