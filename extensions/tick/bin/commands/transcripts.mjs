@@ -8,7 +8,7 @@ import { formatLocal, compareNewestFirst } from "../format.mjs";
 import { printTable } from "../display.mjs";
 
 export function cmdTranscripts(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["limit"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`transcripts requires a job id`, 2);
   const id = pos[0];

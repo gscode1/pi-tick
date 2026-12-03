@@ -210,7 +210,7 @@ async function fixJob(result) {
 }
 
 export async function cmdDoctor(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["fix","json"], positionals: 1 });
   const wantJson = flags.json === true || flags.json === "true";
   const wantFix = flags.fix === true || flags.fix === "true";
   const id = flags._[0];

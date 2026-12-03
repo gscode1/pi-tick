@@ -62,7 +62,7 @@ export function isolationLine(job, configRoot = null) {
 }
 
 export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["run","run-id","tail","raw","diff","no-meta"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`show requires a job id`, 2);
   const id = pos[0];

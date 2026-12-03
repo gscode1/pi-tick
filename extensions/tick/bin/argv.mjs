@@ -28,7 +28,10 @@ export const BOOLEAN_FLAGS = new Set([
 //   --key=value     value may be anything, including a leading `--`
 //   --bool          known boolean flags never consume the next token
 //   --              end of options: everything after is positional
-export function parseFlags(argv) {
+// With `{ flags, positionals }` (the allowed flag names and the max positional
+// count) an unknown flag or extra positional is a usage error instead of being
+// silently ignored (`add --prompt summarize the log` must not save "summarize").
+export function parseFlags(argv, spec) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
@@ -53,6 +56,18 @@ export function parseFlags(argv) {
     } else {
       out._.push(tok);
     }
+  }
+  if (spec) {
+    for (const key of Object.keys(out)) {
+      if (key === "_") continue;
+      if (!spec.flags.includes(key)) fail(`unknown option --${key}`, 2);
+      // Handlers only recognise "true", so `--manual=1` would silently be a
+      // scheduler run (it consumes a one-shot).
+      if (BOOLEAN_FLAGS.has(key) && out[key] !== true && out[key] !== "true" && out[key] !== "false") {
+        fail(`--${key} takes no value or true/false (got '${out[key]}')`, 2);
+      }
+    }
+    if (out._.length > spec.positionals) fail(`unexpected argument '${out._[spec.positionals]}'`, 2);
   }
   return out;
 }

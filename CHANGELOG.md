@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `--help`/`-h` after a subcommand (`pi-tick delete a1 --help`) now prints help instead of running the command (#89).
+- Unknown flags (`--enable`, `--retry`, `--timeout`) and extra positionals (`add --prompt summarize the git log`, `--enabled false`) are now usage errors (exit 2) instead of being silently ignored; so is a value on a boolean flag other than `true`/`false` (`run --manual=1` used to be a scheduler run that consumed a one-shot) (#89).
+- Prototype member names (`pi-tick constructor`, `add --agent constructor`) are now rejected as unknown subcommands/agents (#89).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
