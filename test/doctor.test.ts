@@ -146,6 +146,14 @@ test("diagnoseJob: within the grace window a fire is not yet overdue", () => {
   assert.equal(diagnoseJob(job, { backend: fakeBackend(status), now, running: false }).status, "ok");
 });
 
+test("diagnoseJob: a run that outlasted the next fire is not overdue right after it finishes", () => {
+  const now = new Date(2026, 5, 10, 9, 30);
+  // Started the day before, finished after today's 09:00 fire (refused as overlapping).
+  const lastRun = { startedAt: new Date(2026, 5, 9, 9, 0, 1).toISOString(), finishedAt: new Date(2026, 5, 10, 9, 20).toISOString(), exitCode: 0 };
+  const { job, status } = healthy({ lastRun }, now);
+  assert.equal(diagnoseJob(job, { backend: fakeBackend(status), now, running: false }).status, "ok");
+});
+
 test("diagnoseJob: a job enabled after the last expected fire is not overdue", () => {
   const now = new Date(2026, 5, 10, 12, 0);
   const { job, status } = healthy({ lastRun: null, registration: { backend: "fake", fingerprint: "abc", registeredAt: new Date(2026, 5, 10, 10, 0).toISOString() } }, now);
@@ -161,7 +169,7 @@ test("diagnoseJob: a running job is never overdue", () => {
 test("diagnoseJob: uncalibrated StartInterval is overdue only past 2 intervals + grace", () => {
   const now = new Date(2026, 5, 10, 12, 0);
   const schedule = { kind: "interval", value: { minutes: 10, seconds: 0 } };
-  const ago = (min: number) => ({ startedAt: new Date(now.getTime() - min * 60_000).toISOString(), finishedAt: now.toISOString(), exitCode: 0 });
+  const ago = (min: number) => ({ startedAt: new Date(now.getTime() - min * 60_000).toISOString(), finishedAt: new Date(now.getTime() - min * 60_000 + 1000).toISOString(), exitCode: 0 });
   const reg = { backend: "fake", fingerprint: "abc", registeredAt: "2026-01-01T00:00:00.000Z" };
   const { status } = healthy();
   const fresh = healthy({ schedule, lastRun: ago(20), registration: reg }, now).job;

@@ -6,7 +6,7 @@
 // findRunRecord) import from here directly, which also retires the import-
 // cycle workaround that used to keep these in catalog.mjs (issue #58).
 
-import { openSync, closeSync, readSync, statSync, existsSync } from "node:fs";
+import { openSync, closeSync, readSync, fstatSync, existsSync } from "node:fs";
 import { runsFile } from "./paths.mjs";
 
 export function formatLocal(iso) {
@@ -45,7 +45,8 @@ export function readTail(path, { maxLines = Infinity, maxBytes = Infinity } = {}
   const fd = openSync(path, "r");
   try {
     const CHUNK = 64 * 1024;
-    const size = statSync(path).size;
+    // fstat, not stat(path): the path may have been rotated since open.
+    const size = fstatSync(fd).size;
     let pos = size;
     let got = 0;
     let newlines = 0;

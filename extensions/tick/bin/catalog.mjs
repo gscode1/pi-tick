@@ -78,8 +78,23 @@ export function ensureDataDirs() {
   mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
   mkdirSync(logsDir(), { recursive: true, mode: 0o700 });
   mkdirSync(transcriptsDir(), { recursive: true, mode: 0o700 });
-  if (!existsSync(jobsFile())) {
-    writeAtomic(jobsFile(), { version: SCHEDULE_VERSION, jobs: [] });
+  createEmptyCatalog();
+}
+
+// No-clobber create: a plain existsSync+writeAtomic would let a first-use
+// process replace a catalog another process had just filled under the lock.
+// The tmp file is hard-linked into place (fails with EEXIST if jobs.json
+// exists) so readers never see a partial file either.
+function createEmptyCatalog() {
+  if (existsSync(jobsFile())) return;
+  const tmp = `${jobsFile()}.${process.pid}.init.tmp`;
+  writeAtomic(tmp, { version: SCHEDULE_VERSION, jobs: [] });
+  try {
+    linkSync(tmp, jobsFile());
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+  } finally {
+    try { unlinkSync(tmp); } catch { /* */ }
   }
 }
 
@@ -233,6 +248,10 @@ const ACQUIRE_TIMEOUT_MS = 10_000;
 // or it times out for no reason (see issue #52).
 const STALE_LOCK_MS = 5_000;
 const RETRY_INTERVAL_MS = 50;
+// A lock whose owner pid is still alive is never reaped for age alone (a
+// holder stalled on fsync or a slow `crontab` would lose its lock mid
+// read-modify-write). The cap covers a crashed owner whose pid was recycled.
+const LIVE_OWNER_MAX_MS = 10 * 60_000;
 
 // Lock design (issue #22).
 //
@@ -260,6 +279,18 @@ function readToken(path) {
   try { return readFileSync(path, "utf8"); } catch { return null; }
 }
 
+function ownerAlive(token) {
+  const pid = Number.parseInt(token ?? "", 10);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+}
+
+function isStale(path, st, staleMs) {
+  const age = Date.now() - st.mtimeMs;
+  if (age <= staleMs) return false;
+  return age > LIVE_OWNER_MAX_MS || !ownerAlive(readToken(path));
+}
+
 // Returns true if the caller should retry acquiring immediately.
 function tryReapStale(path, staleMs) {
   const reapPath = path + ".reap";
@@ -284,7 +315,7 @@ function tryReapStale(path, staleMs) {
       if (e.code === "ENOENT") return true;
       throw e;
     }
-    if (!(st.mtimeMs + staleMs < Date.now())) return true; // fresh now
+    if (!isStale(path, st, staleMs)) return true; // fresh now, or owner alive
     const tmp = `${path}.stale.${process.pid}.${randomUUID()}`;
     try { renameSync(path, tmp); } catch (e) {
       if (e.code === "ENOENT") return true;
@@ -335,9 +366,7 @@ export async function withFileLock(lockPath, fn, opts = {}) {
         if (e.code === "ENOENT") continue;
         throw e;
       }
-      if (st.mtimeMs + staleMs < Date.now()) {
-        if (tryReapStale(lockPath, staleMs)) continue;
-      }
+      if (isStale(lockPath, st, staleMs) && tryReapStale(lockPath, staleMs)) continue;
       if (Date.now() >= deadline) {
         throw new PiTickError(`could not acquire ${opts.what ?? "catalog"} lock`, 1);
       }
@@ -364,22 +393,14 @@ export function resetConfigWarning() { configWarned = false; }
 // `strict: true` (used by `pi-tick config get`) throws instead so the problem
 // is reported rather than hidden behind defaults.
 export function loadConfig({ stderr = process.stderr, strict = false } = {}) {
-  const p = configFile();
-  if (!existsSync(p)) return { defaultModel: null, worktreeDir: null };
   let parsed;
-  let problem = null;
   try {
-    parsed = JSON.parse(readFileSync(p, "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) problem = "expected a JSON object";
+    parsed = readConfigObject();
   } catch (err) {
-    problem = err && err.message ? err.message : String(err);
-  }
-  if (problem) {
-    const msg = `config file ${p} is invalid (${problem})`;
-    if (strict) throw new PiTickError(msg, 1);
+    if (strict) throw err;
     if (!configWarned) {
       configWarned = true;
-      try { stderr.write(`pi-tick: warning: ${msg}; using defaults\n`); } catch { /* */ }
+      try { stderr.write(`pi-tick: warning: ${err.message}; using defaults\n`); } catch { /* */ }
     }
     return { defaultModel: null, worktreeDir: null };
   }
@@ -392,6 +413,34 @@ export function loadConfig({ stderr = process.stderr, strict = false } = {}) {
     ? parsed.worktreeDir
     : null;
   return { defaultModel: dm, worktreeDir: wd };
+}
+
+// The raw parsed config.json ({} when missing), unknown keys included.
+// Throws PiTickError when the file is not a JSON object.
+function readConfigObject() {
+  const p = configFile();
+  if (!existsSync(p)) return {};
+  let parsed;
+  let problem = null;
+  try {
+    parsed = JSON.parse(readFileSync(p, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) problem = "expected a JSON object";
+  } catch (err) {
+    problem = err && err.message ? err.message : String(err);
+  }
+  if (problem) throw new PiTickError(`config file ${p} is invalid (${problem})`, 1);
+  return parsed;
+}
+
+// Read-modify-write of config.json under a lock, on the raw object so keys
+// this version does not know (written by a newer pi-tick) survive. An invalid
+// file is an error, not silently replaced by defaults: that would lose the
+// user's other settings.
+export async function updateConfig(mutate) {
+  ensureDataDirs();
+  return withFileLock(configFile() + ".lock", () => {
+    saveConfig(mutate(readConfigObject()));
+  }, { what: "config" });
 }
 
 export function saveConfig(cfg) {

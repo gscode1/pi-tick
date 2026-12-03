@@ -2689,7 +2689,7 @@ test("corrupt config.json: run still executes with the default model, once job r
   }
 });
 
-test("corrupt config.json: `config get` reports the problem, `config set` repairs the file", async () => {
+test("corrupt config.json: `config get` and `config set` both report the problem; the file is not overwritten (#94)", async () => {
   const catalog = await import("../extensions/tick/bin/catalog.mjs");
   await withTempDir(async (dir) => {
     const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
@@ -2701,8 +2701,11 @@ test("corrupt config.json: `config get` reports the problem, `config set` repair
         async () => withEnv(env, () => cmdConfig(["get", "default-model"], c.io)),
         (e: any) => e instanceof PiTickError && /invalid/.test(e.message),
       );
-      assert.equal(await withEnv(env, () => cmdConfig(["set", "default-model", "m1"], c.io)), 0);
-      assert.equal(await withEnv(env, () => loadConfig().defaultModel), "m1");
+      await assert.rejects(
+        async () => withEnv(env, () => cmdConfig(["set", "default-model", "m1"], c.io)),
+        (e: any) => e instanceof PiTickError && /invalid/.test(e.message),
+      );
+      assert.equal(readFileSync(join(dir, "config.json"), "utf8"), "{oops");
     } finally { teardownEnv(env); }
   });
 });
@@ -2844,6 +2847,92 @@ test("CLI exits promptly without crashing when the pipe reader closes early (#88
       clearTimeout(timer);
       assert.notEqual(code, null, "CLI hung and had to be killed");
       assert.doesNotMatch(stderr, /EPIPE|Unhandled/);
+    } finally { teardownEnv(env); }
+  });
+});
+
+// ─── Argument parsing strictness (#89) ──────────────────────────────────
+
+function sink() {
+  const o = { out: "", err: "" };
+  return { o, io: { stdout: { write: (s: string) => { o.out += s; return true; } } as any, stderr: { write: (s: string) => { o.err += s; return true; } } as any } };
+}
+
+test("dispatch: --help/-h after a subcommand prints help and does not run the command", async () => {
+  const { dispatch } = await import("../extensions/tick/bin/tick-core.mjs");
+  const { loadCatalog } = await import("../extensions/tick/bin/catalog.mjs");
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, async () => {
+        await cmdAdd(["h1", "--prompt", "p", "--cwd", "/tmp", "--kind", "daily", "--time", "09:00"], sink().io);
+        for (const argv of [["delete", "h1", "--help"], ["rm", "h1", "-h"], ["run", "h1", "--manual", "--help"], ["enable", "h1", "--help"]]) {
+          const c = sink();
+          assert.equal(await dispatch(argv, c.io), 0, argv.join(" "));
+          assert.match(c.o.out, /Usage:/);
+        }
+        const job = loadCatalog().jobs.find((j: any) => j.id === "h1");
+        assert.ok(job, "job must survive");
+        assert.equal(job.enabled, false);
+      });
+    } finally { teardownEnv(env); }
+  });
+});
+
+test("dispatch: prototype member names are unknown subcommands", async () => {
+  const { dispatch } = await import("../extensions/tick/bin/tick-core.mjs");
+  for (const sub of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    const c = sink();
+    assert.equal(await dispatch([sub], c.io), 1, sub);
+    assert.match(c.o.err, /unknown subcommand/);
+  }
+});
+
+test("agentAdapter rejects prototype member names", async () => {
+  const { agentAdapter } = await import("../extensions/tick/bin/agents/index.mjs");
+  for (const id of ["constructor", "__proto__", "toString"]) assert.throws(() => agentAdapter(id), /unknown agent/);
+});
+
+test("add: unknown flags and extra positionals are usage errors, nothing is saved", async () => {
+  const { loadCatalog } = await import("../extensions/tick/bin/catalog.mjs");
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, async () => {
+        const base = ["--cwd", "/tmp", "--kind", "daily", "--time", "09:00"];
+        const bad: Array<[string[], RegExp]> = [
+          [["x1", "--prompt", "summarize", "the", "git", "log", ...base], /unexpected argument 'the'/],
+          [["x2", "--prompt", "p", "--enable", ...base], /unknown option --enable/],
+          [["x3", "--prompt", "p", "--retry", "3", ...base], /unknown option --retry/],
+          [["x4", "--prompt", "p", "--timeout", "1000", ...base], /unknown option --timeout/],
+          [["x5", "--prompt", "p", "--enabled", "false", ...base], /unexpected argument 'false'/],
+        ];
+        for (const [argv, re] of bad) {
+          await assert.rejects(cmdAdd(argv, sink().io), (e: any) => e instanceof PiTickError && e.code === 2 && re.test(e.message), argv.join(" "));
+        }
+        assert.equal(loadCatalog().jobs.length, 0);
+      });
+    } finally { teardownEnv(env); }
+  });
+});
+
+test("other commands reject unknown flags, extra positionals and non-boolean boolean values", async () => {
+  await withTempDir(async (dir) => {
+    const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
+    try {
+      await withEnv(env, async () => {
+        const cases: Array<[Function, string[], RegExp]> = [
+          [cmdRun, ["j", "--manual=1"], /--manual takes no value/],
+          [cmdRun, ["j", "--manual", "--nope"], /unknown option --nope/],
+          [cmdDelete, ["a", "b"], /unexpected argument 'b'/],
+          [cmdKill, ["a", "--grace"], /unknown option --grace/],
+          [cmdList, ["extra"], /unexpected argument 'extra'/],
+          [cmdConfig, ["get", "default-model", "x", "y"], /unexpected argument 'y'/],
+        ];
+        for (const [fn, argv, re] of cases) {
+          await assert.rejects(Promise.resolve().then(() => fn(argv, sink().io)), (e: any) => e instanceof PiTickError && e.code === 2 && re.test(e.message), argv.join(" "));
+        }
+      });
     } finally { teardownEnv(env); }
   });
 });

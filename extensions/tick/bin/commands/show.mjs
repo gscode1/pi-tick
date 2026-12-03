@@ -62,7 +62,7 @@ export function isolationLine(job, configRoot = null) {
 }
 
 export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["run","run-id","tail","raw","diff","no-meta"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`show requires a job id`, 2);
   const id = pos[0];
@@ -174,7 +174,12 @@ export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr
 
   // Command jobs store plain script output (which may itself be JSON
   // lines), not agent events: show it verbatim.
-  const agent = rec?.agent ?? findJob(loadCatalog(), id)?.agent;
+  // pi RunRecords carry no `agent`; a corrupt or too-new catalog must not
+  // make an old run unviewable, so fall back to pi.
+  let agent = rec?.agent;
+  if (!agent) {
+    try { agent = findJob(loadCatalog(), id)?.agent; } catch { /* treat as pi */ }
+  }
   const body = agent === "command"
     ? lineSource.filter((l) => l.trim()).join("\n")
     : prettyPrintTranscript(viewEvents);

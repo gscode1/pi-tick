@@ -138,6 +138,8 @@ Every job run resolves its `--model` flag by precedence:
 
 This lives in `~/.pi/agent/tick/config.json` so it doesn't touch pi's global
 settings. A missing or empty `config.json` is treated as "no tick default".
+`config set` and `config unset` refuse to touch a `config.json` that is not a
+valid JSON object (fix or delete it first) and leave keys they don't know alone.
 Example:
 
 ```sh
@@ -308,9 +310,12 @@ failure the last stderr line is in the run's `error`.
 **Cleanup and retention.** The worktree is removed right after each run, so
 nothing accumulates. Only a runner that was killed hard (SIGKILL, power loss)
 leaves one behind; the next run of that job sweeps leftover directories older
-than 7 days, and `pi-tick delete` removes them all. If the final commit or
-branch cannot be created, the worktree is kept so the work is not lost, and
-`worktreeError` in the run record names its path.
+than 7 days, and `pi-tick delete` removes them all (except the worktree of a
+run that is still in flight, which finishes and removes it itself). If the
+final commit or branch cannot be created, the worktree is kept so the work is
+not lost, and `worktreeError` in the run record names its path; the sweep
+never removes such a worktree. pi-tick only ever unregisters its own
+worktrees, never your other linked ones.
 
 **`tick/*` branches are never deleted by pi-tick**: not by retention, not by
 `pi-tick delete`, which instead prints the command that removes them. Review,
@@ -536,7 +541,9 @@ the real next wall-clock time.
 - **Standard cron service must be running.** Most Linux distributions
   run `cron`/`crond` by default. If `crontab -l` returns "no crontab
   for \<user\>" the daemon is up but you have no entries yet; that's
-  fine — `pi-tick` will create the first one.
+  fine — `pi-tick` will create the first one (BusyBox's "can't open ...
+  No such file" is treated the same way). `enable` bakes the `PATH` it
+  sees into each crontab line, since cron's own `PATH` is minimal.
 - **No wake from suspend.** Cron (like launchd) does not wake the
   machine. If you suspend your laptop, scheduled fires are missed.
   Same as `pmset schedule` — out of scope here.

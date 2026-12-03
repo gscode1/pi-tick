@@ -46,7 +46,21 @@ export function validateOnceAt(at, { now = new Date() } = {}) {
   if (parsed.getTime() <= now.getTime()) {
     fail(`invalid --at '${at}': timestamp must be in the future`, 2);
   }
+  if (isRepeatedLocalTime(parsed)) {
+    fail(`invalid --at '${at}': that local time happens twice (DST fall-back) and the scheduler would fire at the first occurrence; use the earlier instant`, 2);
+  }
   return parsed.toISOString();
+}
+
+// True for the second occurrence of a repeated local hour. The backends match
+// local Month/Day/Hour/Minute with no year or offset, so the first occurrence
+// would fire an hour early and the runner would refuse it as "too early".
+function isRepeatedLocalTime(d) {
+  const key = (t) => new Date(t).toLocaleString("sv");
+  for (let shift = 1800_000; shift <= 7200_000; shift += 1800_000) {
+    if (key(d.getTime() - shift) === key(d)) return true;
+  }
+  return false;
 }
 
 export function validateKind(kind) {
@@ -169,16 +183,17 @@ export function intervalCalendarForm(totalSeconds, offsetSeconds = 0) {
 }
 
 function nextCalendarFormAt(now, form) {
-  const t = new Date(now);
-  t.setSeconds(0, 0);
-  t.setMinutes(t.getMinutes() + 1);
-  // Walk real minutes forward; a day's worth always contains a match. This
-  // uses local wall-clock fields, like the backends do.
+  // Floor in UTC: setSeconds on a repeated local time snaps to the first occurrence.
+  let ms = Math.floor(now.getTime() / 60_000) * 60_000 + 60_000;
+  // Walk real minutes forward in UTC ms (setMinutes re-resolves the repeated
+  // DST hour to its first occurrence); a day's worth always contains a match.
+  // Local wall-clock fields are read per instant, like the backends do.
   for (let i = 0; i < 24 * 60 + 61; i++) {
-    if (form.minutes.includes(t.getMinutes()) && (form.hours === null || form.hours.includes(t.getHours()))) {
-      return t.toISOString();
+    const c = new Date(ms);
+    if (form.minutes.includes(c.getMinutes()) && (form.hours === null || form.hours.includes(c.getHours()))) {
+      return c.toISOString();
     }
-    t.setMinutes(t.getMinutes() + 1);
+    ms += 60_000;
   }
   return null;
 }
@@ -324,13 +339,13 @@ export function nextFireAt(schedule, now = new Date()) {
 
 // ─── Previous expected fire (used by `pi-tick doctor`) ───────────────────
 function prevCalendarFormAt(now, form) {
-  const t = new Date(now);
-  t.setSeconds(0, 0);
+  let ms = Math.floor(now.getTime() / 60_000) * 60_000;
   for (let i = 0; i < 24 * 60 + 61; i++) {
-    if (form.minutes.includes(t.getMinutes()) && (form.hours === null || form.hours.includes(t.getHours()))) {
-      return t.toISOString();
+    const c = new Date(ms);
+    if (form.minutes.includes(c.getMinutes()) && (form.hours === null || form.hours.includes(c.getHours()))) {
+      return c.toISOString();
     }
-    t.setMinutes(t.getMinutes() - 1);
+    ms -= 60_000;
   }
   return null;
 }

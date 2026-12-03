@@ -21,6 +21,7 @@ import { runGuard, substituteWhenStdout } from "./guard.mjs";
 import {
   ISOLATE_WORKTREE, worktreeRoot, worktreeRootCandidates, setupTimeoutSeconds, WORKTREE_RETENTION_DAYS,
   createWorktree, snapshotUntracked, finalizeWorktree, removeWorktree, cleanupWorktreeLeftovers,
+  markWorktreeKept,
 } from "./worktree.mjs";
 
 export const TRANSCRIPT_RETENTION_DAYS = 7;
@@ -183,6 +184,7 @@ function createRunControls(child, { timeoutMs, idleTimeoutMs, killGraceMs }) {
   let escalationTimer = null;
   let idleTimer = null;
   let wallTimer = null;
+  let exited = false;
 
   // Signal the child's whole process group (it's spawned detached, so its
   // pid doubles as its process-group id) so any descendants IT spawned die
@@ -198,7 +200,7 @@ function createRunControls(child, { timeoutMs, idleTimeoutMs, killGraceMs }) {
   };
 
   const killChild = (reason) => {
-    if (killed) return;
+    if (killed || exited) return;
     killed = true;
     killReason = reason;
     // Arm the escalation timer BEFORE signalling: a child that closes
@@ -213,7 +215,7 @@ function createRunControls(child, { timeoutMs, idleTimeoutMs, killGraceMs }) {
   };
 
   const resetIdleTimer = () => {
-    if (idleTimeoutMs <= 0) return;
+    if (idleTimeoutMs <= 0 || exited) return;
     clearIdleTimer();
     idleTimer = setTimeout(() => killChild("idle_timeout"), clampDelay(idleTimeoutMs));
   };
@@ -232,8 +234,11 @@ function createRunControls(child, { timeoutMs, idleTimeoutMs, killGraceMs }) {
   // The child process has exited: the wall/idle limits no longer apply (a
   // run that already finished must not be relabelled `timeout` while a
   // lingering descendant keeps a pipe open). The SIGKILL escalation stays
-  // armed so descendants that ignored SIGTERM still get killed.
+  // armed so descendants that ignored SIGTERM still get killed. Late output
+  // from such a descendant must not re-arm the idle timer or trip the output
+  // cap either, hence `exited`.
   const onChildExit = () => {
+    exited = true;
     if (wallTimer) { clearTimeout(wallTimer); wallTimer = null; }
     clearIdleTimer();
   };
@@ -516,9 +521,11 @@ async function runGuardPhase(job, { runId, startedAt, triggerKind, env, agent, o
         } catch { /* best effort */ }
       },
     });
-    if (guard.outcome === "pass") return { run: true, stdout: guard.stdout };
-
+    // A stop/kill that arrived while the guard ran must not start the agent,
+    // even though the guard itself passed.
     const killed = readKillRequest(job.id, runId) !== null;
+    if (guard.outcome === "pass" && !terminated && !killed) return { run: true, stdout: guard.stdout };
+
     const finishedAt = new Date().toISOString();
     const skipped = guard.outcome === "skip";
     const record = {
@@ -568,6 +575,12 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
   };
   liveRuns.add(handle);
   syncSignalHandlers();
+  // Hold the job's slot from the start: creating a worktree can take long, and
+  // without a record a second run would start and later overwrite this one's.
+  // On success the record stays and the agent's own replaces it (same runId).
+  const startingRec = { jobId: job.id, runId, startedAt, pid: process.pid, pidStart: processStart(process.pid), state: "starting" };
+  try { writeActiveRun(job.id, startingRec); } catch { /* best effort */ }
+  let handedOver = false;
   let wt = null;
   let baseSha = null;
   const fail = async (reason, error) => {
@@ -599,10 +612,7 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
           setupChild = child;
           if (!Number.isInteger(child.pid)) return;
           try {
-            writeActiveRun(job.id, {
-              jobId: job.id, runId, startedAt, pid: process.pid, childPid: child.pid,
-              pidStart: processStart(process.pid), childStart: processStart(child.pid),
-            });
+            writeActiveRun(job.id, { ...startingRec, childPid: child.pid, childStart: processStart(child.pid) });
           } catch { /* best effort */ }
         },
       });
@@ -615,11 +625,12 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
       excludes.push(...await snapshotUntracked(wt.dir));
     }
     if (terminated) return await fail("setup_failed", "terminated before the agent started");
+    handedOver = true;
     return { ok: true, wt, excludes };
   } catch (err) {
     return await fail("worktree_failed", err && err.message ? err.message : err);
   } finally {
-    clearActiveRun(job.id, runId);
+    if (!handedOver) clearActiveRun(job.id, runId);
     liveRuns.delete(handle);
     syncSignalHandlers();
     markFinished();
@@ -647,6 +658,7 @@ async function finalizeIsolation(job, iso, record, { runId, stderr }) {
   let error = fin.error;
   if (fin.keep) {
     error = `${error}; worktree kept at ${iso.wt.dir}`;
+    markWorktreeKept(iso.wt.dir);
   } else {
     try {
       if (!await removeWorktree(job.cwd, iso.wt.dir)) error = `${error ? `${error}; ` : ""}worktree not removed: ${iso.wt.dir}`;
@@ -871,7 +883,7 @@ async function runJobInner(job, trigger, options) {
     });
   } finally {
     // Safety net: whatever happened above, a chain never leaves its slot held.
-    if (maxAttempts > 1) clearActiveRun(job.id, chainId);
+    if (maxAttempts > 1 || iso) clearActiveRun(job.id, chainId);
     liveRuns.delete(handle);
     syncSignalHandlers();
     markFinished();
@@ -1011,21 +1023,37 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
   const stderrDecoder = new StringDecoder("utf8");
   const stdoutDecoder = new StringDecoder("utf8");
 
+  // stdout and stderr share one transcript file. A stderr chunk landing inside
+  // an unfinished stdout JSON line would corrupt it, so stderr is held back and
+  // written only as whole lines while stdout sits at a line boundary.
+  let stdoutMidLine = false;
+  let stderrPending = "";
+  const writeTranscript = (s) => {
+    if (s.length > 0 && transcriptStream && !transcriptWriteError) transcriptStream.write(s);
+  };
+  const flushStderr = () => {
+    const nl = stderrPending.lastIndexOf("\n");
+    if (stdoutMidLine || nl === -1) return;
+    writeTranscript(stderrPending.slice(0, nl + 1));
+    stderrPending = stderrPending.slice(nl + 1);
+  };
+
   child.stderr.on("data", (chunk) => {
     const { text: s, capped } = decodeWithCap(chunk, stderrDecoder, outputBudget, maxOutputBytes);
     if (capped) controls.killChild("output_cap");
     stderrBuf = (stderrBuf + s).slice(-16384);
-    if (s.length > 0 && transcriptStream && !transcriptWriteError) {
-      transcriptStream.write(s);
-    }
+    stderrPending += s;
+    flushStderr();
     if (chunk.length > 0) controls.resetIdleTimer();
   });
 
   child.stdout.on("data", (chunk) => {
     const { text: s, capped } = decodeWithCap(chunk, stdoutDecoder, outputBudget, maxOutputBytes);
     if (capped) controls.killChild("output_cap");
-    if (s.length > 0 && transcriptStream && !transcriptWriteError) {
-      transcriptStream.write(s);
+    if (s.length > 0) {
+      writeTranscript(s);
+      stdoutMidLine = !s.endsWith("\n");
+      flushStderr();
     }
     let rest = s;
     let nlIdx;
@@ -1087,6 +1115,7 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
       else if (!lineOverflow && lineBuf.trim()) rpc.handleLine(lineBuf);
       lineBuf = "";
 
+      if (stderrPending) writeTranscript((stdoutMidLine ? "\n" : "") + stderrPending + (stderrPending.endsWith("\n") ? "" : "\n"));
       if (transcriptStream) {
         await new Promise(r => transcriptStream.end(r));
         transcriptStream = null;

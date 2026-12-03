@@ -22,7 +22,7 @@ export function parseSinceDuration(s) {
 }
 
 export function cmdLog(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["limit","failed","since","all"], positionals: 1 });
   const pos = flags._;
   const id = pos[0] || null;
   const limit = flags.limit === undefined || flags.limit === true ? 10 : Number(flags.limit);

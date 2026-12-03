@@ -27,7 +27,7 @@ export function activeStatus(active) {
 }
 
 export function cmdList(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["json"], positionals: 0 });
   const wantJson = flags.json === true || flags.json === "true";
 
   ensureDataDirs();
