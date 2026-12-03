@@ -7,12 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
 ### Added
 - `pi-tick add --agent claude`: runs Claude Code headless (`claude -p --output-format stream-json`, prompt on stdin, `--permission-mode acceptEdits --permission-prompts none`, `--setting-sources user --strict-mcp-config`, `--no-session-persistence`, optional `--model`). Anything beyond edits in `cwd` needs a user-level allow rule in `~/.claude/settings.json`. Claude Code's nesting variables (`CLAUDECODE`, `AI_AGENT`, `CLAUDE_CODE_*`) are removed from its environment; a prompt starting with `/` gets a leading space so the CLI does not swallow it. The final `result` event decides the outcome (`is_error`, `error_max_turns` etc. fail the run with that error; denied tools are named), tokens and `total_cost_usd` are recorded. Not retried once started. CLI-only. See README "Agents".
 - `pi-tick add --agent agy`: runs the Antigravity CLI headless (`agy --print=<prompt> --output-format stream-json --disable-slash-commands --mode accept-edits`, optional `--model`). The prompt travels in argv (visible in `ps`; an oversized one fails as `spawn_error`). agy has no permission restriction (`always-proceed`, like pi). The final `result` event decides the outcome (a non-`SUCCESS` status fails the run with its error); tokens are recorded, there is no cost. Each run's saved conversation is deleted afterwards (`agy conversations clean --yes <id>`, best effort, failures noted on stderr and in the transcript). Not retried once started. CLI-only. See README "Agents".
 - Agent adapters may define an optional `afterRun` hook, awaited once per attempt after the child exits (agy's conversation cleanup).
 - Run records (and `lastRun`) gain an optional `costUsd` (claude jobs); `log` and `show` print it.
 - `enable` adds the job's agent binary directory to the baked `PATH`; `doctor` reports a `missing-agent` problem when a claude or agy job's binary is not on `PATH`.
+
+### Changed
+- `pi-tick config set/unset` no longer overwrites an invalid `config.json` with defaults (it now fails and leaves the file alone), keeps keys written by a newer pi-tick, and takes a lock (#94).
+- Unknown flags (`--enable`, `--retry`, `--timeout`) and extra positionals (`add --prompt summarize the git log`, `--enabled false`) are now usage errors (exit 2) instead of being silently ignored; so is a value on a boolean flag other than `true`/`false` (`run --manual=1` used to be a scheduler run that consumed a one-shot) (#89).
+- `once`: `--at` in the second occurrence of a repeated DST fall-back hour is refused, since the scheduler would fire at the first occurrence and the run would be rejected as early (#93).
+- `--minutes`/`--seconds` (and offsets) now accept only plain decimal integers and a total of at most 2147483647s; `1e20`, `0x5` or `40000000` minutes no longer render an invalid plist (#91).
 
 ### Fixed
 - `pi-tick delete` no longer removes the worktree of a run that is still in flight (the run used to fail with a misleading "git not found" and save no branch) (#85).
@@ -26,17 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Output from a background descendant after the agent exited no longer relabels the finished run `idle_timeout` or `output_cap` (#86).
 - NUL bytes in `--when` guard output are dropped instead of making the spawn fail (`spawn_error`, retried every attempt) (#86).
 - A lock held longer than 5 s (a stalled fsync, a slow `crontab`) is no longer reaped while its owner process is alive, which could lose a concurrent catalog or crontab update (#94).
-- `pi-tick config set/unset` no longer overwrites an invalid `config.json` with defaults (it now fails and leaves the file alone), keeps keys written by a newer pi-tick, and takes a lock (#94).
 - The first-use creation of an empty `jobs.json` can no longer replace a catalog another process just wrote (#94).
 - The install lock gives up after 30 s but only became reapable after 60 s, so installs failed for up to a minute after a crash; it is now reapable after 20 s (#94).
 - `pi-tick kill` rejects ids that are not valid job ids (such as `../x`) (#94).
 - `--help`/`-h` after a subcommand (`pi-tick delete a1 --help`) now prints help instead of running the command (#89).
-- Unknown flags (`--enable`, `--retry`, `--timeout`) and extra positionals (`add --prompt summarize the git log`, `--enabled false`) are now usage errors (exit 2) instead of being silently ignored; so is a value on a boolean flag other than `true`/`false` (`run --manual=1` used to be a scheduler run that consumed a one-shot) (#89).
 - Prototype member names (`pi-tick constructor`, `add --agent constructor`) are now rejected as unknown subcommands/agents (#89).
 - cron: the `PATH` computed at `enable` is now baked into the crontab line (as launchd already did), so scheduled runs find tools under `~/.cargo/bin`, linuxbrew, npm-global or version-manager dirs (#92).
 - cron: BusyBox's `crontab -l` message for a missing crontab ("can't open ... No such file") counts as empty, so `enable`/`delete` work on a fresh Alpine account (#92).
 - cron: a backslash right before `%` in a path no longer lets cron see a bare `%`, and a newline in the node, CLI or logs path is refused instead of breaking the crontab line (#92).
-- `once`: `--at` in the second occurrence of a repeated DST fall-back hour is refused, since the scheduler would fire at the first occurrence and the run would be rejected as early (#93).
 - Next/previous fire times (`list`, `doctor`) for calendar-form intervals are correct inside the repeated DST hour (#93).
 - `list` no longer drops leftover seconds at one hour or more (`3630s` shows `1h 30s`, not `1h`) (#93).
 - The install no longer deletes your own files named like old pi-tick files (e.g. an `--on-complete` script `callback.mjs`) on every session start; the old flat layout is removed only on the first install into the versioned layout (#95).
@@ -49,8 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `extension_ui_request` dialogs (select/confirm/input/editor) are answered as cancelled instead of hanging until the wall timeout (#83).
 - A slash prompt with leading whitespace is sent left-trimmed, matching the mode decision, so it invokes the command (#83).
 - The stderr error signature now prefers a line containing "error"/"No API key" over a trailing path line (#83).
-- launchd interval jobs shorter than 10s now set `ThrottleInterval`, so `--seconds 5..9` fires at the requested cadence instead of being throttled to ~10s (#91)
-- `--minutes`/`--seconds` (and offsets) now accept only plain decimal integers and a total of at most 2147483647s; `1e20`, `0x5` or `40000000` minutes no longer render an invalid plist (#91)
+- launchd interval jobs shorter than 10s now set `ThrottleInterval`, so `--seconds 5..9` fires at the requested cadence instead of being throttled to ~10s (#91).
 
 ## [0.4.0] - 2026-12-02
 

@@ -4,8 +4,9 @@
 > launchd (macOS) or cron (Linux).
 
 Register a prompt + a schedule, and `pi-tick` fires it via your OS's
-native scheduler. The runner spawns `pi` in a fresh session (or, for
-[command jobs](#command-jobs---agent-command), a plain shell command), captures
+native scheduler. The runner spawns `pi` in a fresh session (or, with
+[`--agent`](#agents), Claude Code, the Antigravity CLI or a plain
+[shell command](#command-jobs---agent-command)), captures
 the full event stream as a per-run **transcript**, and writes a
 `RunRecord` to `runs.jsonl`. Prompts starting with `/` use Pi RPC mode
 so slash commands execute as commands, not model-interpreted text. Jobs
