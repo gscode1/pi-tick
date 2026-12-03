@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- cron: the `PATH` computed at `enable` is now baked into the crontab line (as launchd already did), so scheduled runs find tools under `~/.cargo/bin`, linuxbrew, npm-global or version-manager dirs (#92).
+- cron: BusyBox's `crontab -l` message for a missing crontab ("can't open ... No such file") counts as empty, so `enable`/`delete` work on a fresh Alpine account (#92).
+- cron: a backslash right before `%` in a path no longer lets cron see a bare `%`, and a newline in the node, CLI or logs path is refused instead of breaking the crontab line (#92).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

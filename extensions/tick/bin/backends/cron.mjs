@@ -108,10 +108,15 @@ export function buildCronLine(job, opts) {
   // PI_TICK_* overrides set at enable time (see enable.mjs) are baked in as a
   // `VAR='value'` prefix, since cron's env has none of them. A value holding a
   // newline cannot live on a single crontab line, so it is dropped.
-  const envPrefix = Object.entries(opts.envVars || {})
+  // PATH (opts.envPath) is baked like launchd does: cron's own PATH is
+  // /usr/bin:/bin, so tools from version managers would be missing.
+  const envPrefix = Object.entries({ ...opts.envVars, ...(opts.envPath ? { PATH: opts.envPath } : {}) })
     .filter(([, v]) => v !== undefined && v !== "" && !/[\r\n\0]/.test(String(v)))
     .map(([k, v]) => `${k}=${quote(v)} `)
     .join("");
+  // Unlike env values (dropped above), a path cannot be dropped, so refuse.
+  const badPath = [opts.nodePath, opts.cliPath, logsPath, job.id].find((p) => /[\r\n\0]/.test(String(p)));
+  if (badPath !== undefined) return { error: `path contains a newline, which a crontab line cannot hold: ${JSON.stringify(badPath)}` };
   const cmd = `${envPrefix}${quote(opts.nodePath)} ${quote(opts.cliPath)} run ${quote(job.id)} >> ${quote(outLog)} 2>> ${quote(errLog)}`;
   const line = `${schedule} ${cmd}`;
   return { line };
@@ -121,9 +126,11 @@ function quote(s) {
   // Wrap in single quotes; escape any single quote inside. Also escape
   // `%` because cron interprets a bare `%` in a crontab line as a
   // newline + stdin delimiter (so `/opt/%node` would silently truncate
-  // the command). `\%` is a literal `%` to cron. The two replaces act
-  // on disjoint character sets and commute; order is for clarity only.
-  return `'${String(s).replace(/%/g, '\\%').replace(/'/g, `'\\''`)}'`;
+  // the command). `\%` is a literal `%` to cron. Cron strips the backslash
+  // of `\%` but a `\\` pair swallows the next backslash, so a literal
+  // backslash right before `%` would turn `\\%` back into a bare `%`. Closing
+  // and reopening the quotes between them (`\''\%`) keeps it off the `%`.
+  return `'${String(s).replace(/'/g, `'\\''`).replace(/\\(?=%)/g, `\\''`).replace(/%/g, "\\%")}'`;
 }
 
 export function fingerprint(text) {
@@ -133,8 +140,8 @@ export function fingerprint(text) {
 // The node and CLI paths of a cron command (`[VAR='v' ...] 'node' 'cli' run`),
 // undoing quote()'s escaping. Returns nulls for a hand-edited line we can't parse.
 export function parseCronPaths(line) {
-  const m = line.match(/'((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' run\b/);
-  const unq = (w) => w.replace(/'\\''/g, "'").replace(/\\%/g, "%");
+  const m = line.match(/'((?:[^']|'\\''|'')*)' '((?:[^']|'\\''|'')*)' run\b/);
+  const unq = (w) => w.replace(/\\''\\%|'\\''|\\%/g, (t) => (t === "'\\''" ? "'" : t === "\\%" ? "%" : "\\%"));
   return { nodePath: m ? unq(m[1]) : null, cliPath: m ? unq(m[2]) : null, cwd: null };
 }
 
@@ -143,8 +150,9 @@ function readCrontab() {
   const res = spawnSync(bin, ["-l"], { encoding: "utf8" });
   if (res.status === 0) return res.stdout || "";
   // crontab -l exits non-zero when the user has no crontab (e.g. never
-  // installed one). That's "empty", not an error.
-  if (res.status === 1 && /no crontab/i.test((res.stderr || "") + (res.stdout || ""))) {
+  // installed one). That's "empty", not an error. BusyBox words it
+  // "can't open '<user>': No such file or directory".
+  if (res.status === 1 && /no crontab|can't open .*no such file/i.test((res.stderr || "") + (res.stdout || ""))) {
     return "";
   }
   return null; // real error

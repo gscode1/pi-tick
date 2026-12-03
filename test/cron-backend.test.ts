@@ -973,6 +973,68 @@ test("enable on cron bakes the PI_TICK_* overrides into the crontab line", async
   });
 });
 
+// ─── PATH baking, BusyBox empty crontab, backslash before `%` (#92) ─────
+
+test("cron: opts.envPath is baked as a quoted PATH= prefix", () => {
+  const { line } = buildCronLine(DAILY_JOB("p1") as any, {
+    nodePath: FAKE_NODE, cliPath: FAKE_CLI, logsDir: FAKE_LOGS,
+    envPath: "/home/u/.cargo/bin:/usr/bin",
+  });
+  assert.ok(line!.includes(`PATH='/home/u/.cargo/bin:/usr/bin' '${FAKE_NODE}' '${FAKE_CLI}' run 'p1'`), line);
+  assert.deepEqual(parseCronPaths(line!), { nodePath: FAKE_NODE, cliPath: FAKE_CLI, cwd: null });
+});
+
+test("cron: a newline in nodePath, cliPath or logsDir is refused", () => {
+  for (const bad of [{ nodePath: "/a\nb" }, { cliPath: "/a\nb" }, { logsDir: "/a\nb" }]) {
+    const out = buildCronLine(DAILY_JOB("nl") as any, { nodePath: FAKE_NODE, cliPath: FAKE_CLI, logsDir: FAKE_LOGS, ...bad });
+    assert.match(out.error!, /newline/);
+    assert.equal(out.line, undefined);
+  }
+});
+
+// Emulates Vixie cron: `\%` -> `%`, `\` + other char kept verbatim, a bare `%`
+// ends the command. Then lets sh word-split the paths in front of ` run `.
+test("cron: a backslash before `%` survives cron's % handling and the shell", () => {
+  for (const node of ["/opt/a\\%b", "/opt/a\\\\%b", "/opt/a\\'%b", "/opt/%\\%"]) {
+    const { line } = buildCronLine(DAILY_JOB("bs") as any, { nodePath: node, cliPath: FAKE_CLI, logsDir: FAKE_LOGS });
+    let cmd = "";
+    let escaped = false;
+    let bare = false;
+    for (const ch of line!.replace(/^(\S+ ){5}/, "")) {
+      if (escaped) { if (ch !== "%") cmd += "\\"; cmd += ch; escaped = false; }
+      else if (ch === "\\") escaped = true;
+      else if (ch === "%") { bare = true; break; }
+      else cmd += ch;
+    }
+    assert.ok(!bare, `bare % reaches cron for ${node}:\n${line}`);
+    const words = cmd.slice(0, cmd.indexOf(" run ")).trim();
+    const sh = spawnSync("/bin/sh", ["-c", `printf '%s|%s' ${words}`], { encoding: "utf8" });
+    assert.equal(sh.stdout, `${node}|${FAKE_CLI}`);
+    assert.deepEqual(parseCronPaths(line!), { nodePath: node, cliPath: FAKE_CLI, cwd: null });
+  }
+});
+
+test("cronBackend.register treats BusyBox's \"can't open ... No such file\" as an empty crontab", async () => {
+  await withTempDir(async (dir) => {
+    const file = join(dir, "crontab.txt");
+    const env = setupEnv({ dataDir: join(dir, "data"), plistDir: join(dir, "agents") });
+    writeStub(env, "crontab", `f=${shellQuote(file)}
+case "$1" in
+  -l) if [ -f "$f" ]; then cat "$f"; exit 0; fi; echo "crontab: can't open 'u': No such file or directory" >&2; exit 1 ;;
+  -) cat > "$f" ;;
+esac`);
+    try {
+      await withEnv({ ...env, ...BACKEND_ENV }, async () => {
+        const r = await cronBackend.register(DAILY_JOB("bb") as any, COPTS(dir));
+        assert.ok(r.ok, r.error);
+        assert.match(readFileSync(file, "utf8"), /# pi-tick: bb/);
+      });
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
+
 test("delete on cron removes a leftover crontab entry of a catalog-disabled job", async () => {
   await withTempDir(async (dir) => {
     const file = join(dir, "crontab.txt");
