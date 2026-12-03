@@ -55,6 +55,9 @@ function ms(iso) {
 function overdueProblem(job, now) {
   const baseline = Math.max(
     ms(job.lastRun?.startedAt) ?? 0,
+    // A run longer than the period refuses the overlapping fires, so only its
+    // end proves the scheduler is not behind.
+    ms(job.lastRun?.finishedAt) ?? 0,
     ms(job.lastSkippedAt) ?? 0, // a guard skip is a fire
     ms(job.registration?.registeredAt ?? job.updatedAt ?? job.createdAt) ?? 0,
   );

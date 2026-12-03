@@ -373,9 +373,11 @@ function installLocked(root, files, entries, version, hash) {
   }
 
   // Shim after `current` exists (the old flat pi-tick.mjs keeps working until
-  // the new layout is in place), then the leftovers of the old layout.
+  // the new layout is in place), then the leftovers of the old layout. Only
+  // when migrating (no `current` yet): later the historical names may be the
+  // user's own files, e.g. an --on-complete script called callback.mjs.
   const shimmed = ensureShim(root);
-  const removed = removeFlatLayout(root, files);
+  const removed = current ? [] : removeFlatLayout(root, files);
   let pruned = [];
   if (action === "installed" || shimmed || removed.length) {
     const live = readManifest(dir);

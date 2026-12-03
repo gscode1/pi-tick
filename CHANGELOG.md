@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The install no longer deletes your own files named like old pi-tick files (e.g. an `--on-complete` script `callback.mjs`) on every session start; the old flat layout is removed only on the first install into the versioned layout (#95).
+- `doctor` and `list` no longer flag a job overdue right after a run longer than its interval finishes; the overdue baseline now includes the last run's finish time (#95).
 - The CLI now waits for stdout/stderr to flush before exiting, so large output piped on macOS (`pi-tick list --json | jq`, `show --raw | ...`) is no longer truncated at 64 KiB; an early-closed reader (`| head`) no longer errors or hangs (#88).
 - `delete` with a wrong-case id (`Foo` for `foo`) no longer removes the real job's launchd plist on case-insensitive APFS: it refuses naming the real id, and orphan plist cleanup only matches exact on-disk file names (#90).
 - `--isolate worktree`: files created by `--setup` (e.g. a copied `.env`) are now unstaged before the run's commit, so they stay out of the branch even when the agent staged them itself with `git add -A` (#84).
