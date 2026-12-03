@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `once`: `--at` in the second occurrence of a repeated DST fall-back hour is refused, since the scheduler would fire at the first occurrence and the run would be rejected as early (#93).
+- Next/previous fire times (`list`, `doctor`) for calendar-form intervals are correct inside the repeated DST hour (#93).
+- `list` no longer drops leftover seconds at one hour or more (`3630s` shows `1h 30s`, not `1h`) (#93).
 - The install no longer deletes your own files named like old pi-tick files (e.g. an `--on-complete` script `callback.mjs`) on every session start; the old flat layout is removed only on the first install into the versioned layout (#95).
 - `doctor` and `list` no longer flag a job overdue right after a run longer than its interval finishes; the overdue baseline now includes the last run's finish time (#95).
 - The CLI now waits for stdout/stderr to flush before exiting, so large output piped on macOS (`pi-tick list --json | jq`, `show --raw | ...`) is no longer truncated at 64 KiB; an early-closed reader (`| head`) no longer errors or hangs (#88).
