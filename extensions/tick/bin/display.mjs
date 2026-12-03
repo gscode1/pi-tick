@@ -15,7 +15,8 @@ export function humanizeSeconds(total) {
   }
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
-  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  const s = total % 60;
+  return [`${h}h`, m > 0 && `${m}m`, s > 0 && `${s}s`].filter(Boolean).join(" ");
 }
 
 export function formatSchedule(s) {

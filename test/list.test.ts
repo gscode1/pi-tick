@@ -669,6 +669,12 @@ test("formatSchedule and formatNextFire produce stable strings", () => {
   assert.match(nf, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
 });
 
+test("humanizeSeconds keeps leftover seconds at >= 1h", () => {
+  assert.equal(humanizeSeconds(3630), "1h 30s");
+  assert.equal(humanizeSeconds(3690), "1h 1m 30s");
+  assert.equal(humanizeSeconds(3600), "1h");
+});
+
 test("humanizeSeconds: sub-minute stays in seconds", () => {
   assert.equal(humanizeSeconds(5),   "5s");
   assert.equal(humanizeSeconds(45),  "45s");
