@@ -324,7 +324,9 @@ export async function installBundle(opts = {}) {
     return await withFileLock(
       join(root, "install.lock"),
       () => installLocked(root, files, entries, version, hash),
-      { acquireMs: 30_000, staleMs: 60_000, what: "install" },
+      // staleMs < acquireMs, else a contender gives up before a crashed
+      // holder's lock becomes reapable (see STALE_LOCK_MS in catalog.mjs, #52).
+      { acquireMs: 30_000, staleMs: 20_000, what: "install" },
     );
   } catch (err) {
     return { ok: false, reason: `install failed: ${err && err.message ? err.message : err}` };

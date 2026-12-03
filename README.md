@@ -138,6 +138,8 @@ Every job run resolves its `--model` flag by precedence:
 
 This lives in `~/.pi/agent/tick/config.json` so it doesn't touch pi's global
 settings. A missing or empty `config.json` is treated as "no tick default".
+`config set` and `config unset` refuse to touch a `config.json` that is not a
+valid JSON object (fix or delete it first) and leave keys they don't know alone.
 Example:
 
 ```sh

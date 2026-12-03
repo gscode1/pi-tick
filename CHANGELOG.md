@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A lock held longer than 5 s (a stalled fsync, a slow `crontab`) is no longer reaped while its owner process is alive, which could lose a concurrent catalog or crontab update (#94).
+- `pi-tick config set/unset` no longer overwrites an invalid `config.json` with defaults (it now fails and leaves the file alone), keeps keys written by a newer pi-tick, and takes a lock (#94).
+- The first-use creation of an empty `jobs.json` can no longer replace a catalog another process just wrote (#94).
+- The install lock gives up after 30 s but only became reapable after 60 s, so installs failed for up to a minute after a crash; it is now reapable after 20 s (#94).
+- `pi-tick kill` rejects ids that are not valid job ids (such as `../x`) (#94).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
