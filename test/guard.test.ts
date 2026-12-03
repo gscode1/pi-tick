@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
+import { writeFileSync, readFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runJob } from "../extensions/tick/bin/runner.mjs";
@@ -14,6 +14,7 @@ import { cmdShow } from "../extensions/tick/bin/commands/show.mjs";
 import { diagnoseJob } from "../extensions/tick/bin/commands/doctor.mjs";
 import { loadCatalog, findJob, appendJsonl } from "../extensions/tick/bin/catalog.mjs";
 import { getActiveRun, killMarkerPath } from "../extensions/tick/bin/run-registry.mjs";
+import { tempDir } from "./_helpers.ts";
 
 const quiet = { write() { return true; } };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -24,11 +25,11 @@ function capture() {
 }
 
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), "tick-guard-"));
+  const dir = tempDir("tick-guard-");
   process.env.PI_TICK_DATA_DIR = dir;
   const logsDir = join(dir, "logs");
   mkdirSync(logsDir, { recursive: true });
-  const options = { piPath: "/nonexistent/pi", transcriptsDir: join(dir, "runs"), logsDir, stderr: quiet };
+  const options = { transcriptsDir: join(dir, "runs"), logsDir, stderr: quiet };
   return { dir, logsDir, options };
 }
 

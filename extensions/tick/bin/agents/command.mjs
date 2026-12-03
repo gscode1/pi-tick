@@ -8,8 +8,19 @@
 // expose an agent choice, so a model can never schedule a shell command.
 export const COMMAND_SHELL = "/bin/sh";
 
-export function buildRunArgs(job) {
-  return { args: ["-c", String(job.prompt)], effectiveModel: null, isSlashCommand: false };
+// The prompt is shell text: `{{when.stdout}}` is not substituted into it (a
+// guard's output reaches the script only through $PI_TICK_WHEN_STDOUT).
+export function plan(job) {
+  return { args: ["-c", String(job.prompt)], stdin: "ignore", prompt: job.prompt, effectiveModel: null };
+}
+
+export const classify = () => ({ taskflow: false });
+export const usage = () => null;
+export const onOversizedLine = () => null;
+
+// A script's output is not agent events: show it verbatim.
+export function renderTranscript({ lines }) {
+  return lines.filter((l) => l.trim()).join("\n");
 }
 
 export function createLifecycle() {
@@ -26,6 +37,6 @@ export function createLifecycle() {
     getFinalError: () => null,
     // A script's output says nothing about what it did, so a command job is
     // only retried when it never spawned (retry.mjs: attemptRetryable).
-    getRetryFacts: () => ({ toolEvidence: false, parseComplete: true }),
+    getRetryFacts: () => ({ toolEvidence: false, parseComplete: true, retryAllowed: false }),
   };
 }

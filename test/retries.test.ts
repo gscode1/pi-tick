@@ -108,7 +108,6 @@ function fakeClock(onSleep?: (ms: number) => void | Promise<void>) {
 function opts(extra: Record<string, unknown> = {}) {
   return {
     nodePath: process.execPath,
-    piPath: "/usr/bin/pi",
     transcriptsDir: join(tempDir, "runs"), // where show/transcripts look
     logsDir: join(tempDir, "logs"),
     envPath: process.env.PATH,
@@ -153,23 +152,25 @@ test("retry policy: delay doubles per retry, capped at 1h; out-of-range catalog 
   assert.equal(retryPolicy({}).retries, 0);
 });
 
-test("attemptRetryable: only never-spawned or observed tool-free pi failures", () => {
-  const facts = { spawned: true, toolEvidence: false, parseComplete: true, forcedDrain: false, transcriptError: false, slashCommand: false };
+test("attemptRetryable: only never-spawned or adapter-approved, observed tool-free failures", () => {
+  const facts = { spawned: true, toolEvidence: false, parseComplete: true, forcedDrain: false, transcriptError: false, retryAllowed: true };
   const r = (reason: string, exitCode = 1) => ({ reason, exitCode });
-  assert.equal(attemptRetryable(r("exit_code"), facts, "pi"), true);
-  assert.equal(attemptRetryable(r("model_error"), facts, "pi"), true);
-  assert.equal(attemptRetryable(r("exit_code", 0), facts, "pi"), false, "success");
+  assert.equal(attemptRetryable(r("exit_code"), facts), true);
+  assert.equal(attemptRetryable(r("model_error"), facts), true);
+  assert.equal(attemptRetryable(r("exit_code", 0), facts), false, "success");
   for (const reason of ["timeout", "idle_timeout", "killed", "terminated", "signal", "output_cap", "taskflow_failed"]) {
-    assert.equal(attemptRetryable(r(reason, 124), facts, "pi"), false, reason);
+    assert.equal(attemptRetryable(r(reason, 124), facts), false, reason);
   }
-  assert.equal(attemptRetryable(r("exit_code"), { ...facts, toolEvidence: true }, "pi"), false);
-  assert.equal(attemptRetryable(r("exit_code"), { ...facts, parseComplete: false }, "pi"), false);
-  assert.equal(attemptRetryable(r("exit_code"), { ...facts, forcedDrain: true }, "pi"), false);
-  assert.equal(attemptRetryable(r("exit_code"), { ...facts, transcriptError: true }, "pi"), false);
-  assert.equal(attemptRetryable(r("exit_code"), { ...facts, slashCommand: true }, "pi"), false);
-  assert.equal(attemptRetryable(r("exit_code"), facts, "command"), false, "a command that ran is never retried");
-  assert.equal(attemptRetryable(r("spawn_error"), { ...facts, spawned: false }, "command"), true);
-  assert.equal(attemptRetryable(r("spawn_error"), { ...facts, spawned: false }, "pi"), true);
+  assert.equal(attemptRetryable(r("exit_code"), { ...facts, toolEvidence: true }), false);
+  assert.equal(attemptRetryable(r("exit_code"), { ...facts, parseComplete: false }), false);
+  assert.equal(attemptRetryable(r("exit_code"), { ...facts, forcedDrain: true }), false);
+  assert.equal(attemptRetryable(r("exit_code"), { ...facts, transcriptError: true }), false);
+  // retryAllowed comes from the adapter: false for pi slash commands, command jobs, new agents.
+  assert.equal(attemptRetryable(r("exit_code"), { ...facts, retryAllowed: false }), false);
+  assert.equal(attemptRetryable(r("exit_code"), { ...facts, retryAllowed: undefined }), false);
+  assert.equal(attemptRetryable(r("spawn_error"), { ...facts, spawned: false, retryAllowed: false }), true);
+  assert.equal(attemptRetryable(r("spawn_error"), { ...facts, spawned: false }), true);
+  assert.equal(attemptRetryable(r("spawn_error"), facts), false, "a spawn_error record of a child that existed");
 });
 
 test("tool evidence is latched for the child's whole lifetime, across willRetry and later turns", () => {
@@ -183,20 +184,20 @@ test("tool evidence is latched for the child's whole lifetime, across willRetry 
     { type: "message_start", message: { role: "tool", content: [] } },
   ];
   for (const e of evidence) {
-    const rpc = createRpcLifecycle({ isSlashCommand: false, child: {} });
+    const rpc = createRpcLifecycle({ stdin: "ignore" }, {});
     rpc.handleLine(JSON.stringify({ type: "agent_start" }));
     rpc.handleLine(JSON.stringify(e));
     rpc.handleLine(JSON.stringify({ type: "agent_end", willRetry: true }));
     rpc.handleLine(JSON.stringify({ type: "agent_start" }));
     rpc.handleLine(JSON.stringify(failLine));
     rpc.handleLine(JSON.stringify({ type: "agent_end" }));
-    assert.deepEqual(rpc.getRetryFacts(), { toolEvidence: true, parseComplete: true }, JSON.stringify(e));
+    assert.deepEqual(rpc.getRetryFacts(), { toolEvidence: true, parseComplete: true, retryAllowed: true }, JSON.stringify(e));
   }
-  const clean = createRpcLifecycle({ isSlashCommand: false, child: {} });
+  const clean = createRpcLifecycle({ stdin: "ignore" }, {});
   clean.handleLine(JSON.stringify(failLine));
-  assert.deepEqual(clean.getRetryFacts(), { toolEvidence: false, parseComplete: true });
+  assert.deepEqual(clean.getRetryFacts(), { toolEvidence: false, parseComplete: true, retryAllowed: true });
   clean.handleLine("not json");
-  assert.deepEqual(clean.getRetryFacts(), { toolEvidence: false, parseComplete: false });
+  assert.deepEqual(clean.getRetryFacts(), { toolEvidence: false, parseComplete: false, retryAllowed: true });
 });
 
 // ─── runJob chains ───────────────────────────────────────────────────────
@@ -437,7 +438,7 @@ test("kill during a later attempt kills its child and ends the chain", async () 
   const stub = failThenHang();
   const j = job({ killGraceMs: 500 });
   const clock = fakeClock();
-  const p: Promise<any> = runJob(j, "manual", opts({ piPath: stub.script, now: clock.now, sleep: clock.sleep }));
+  const p: Promise<any> = runJob(j, "manual", opts({ executable: stub.script, now: clock.now, sleep: clock.sleep }));
   assert.ok(await waitFor(() => { const a = getActiveRun(j.id); return a?.attempt === 2 && Number.isInteger(a?.childPid); }));
   const pid = getActiveRun(j.id).childPid;
   const k: any = await killActiveRun(j.id, { graceMs: 2000, pollMs: 20 });
@@ -457,7 +458,7 @@ test("kill during the first attempt is never retried", async () => {
   writeFileSync(script, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
   const j = job({ killGraceMs: 500 });
   const clock = fakeClock();
-  const p: Promise<any> = runJob(j, "manual", opts({ piPath: script, now: clock.now, sleep: clock.sleep }));
+  const p: Promise<any> = runJob(j, "manual", opts({ executable: script, now: clock.now, sleep: clock.sleep }));
   assert.ok(await waitFor(() => Number.isInteger(getActiveRun(j.id)?.childPid)));
   await killActiveRun(j.id, { graceMs: 2000, pollMs: 20 });
   const res = await p;

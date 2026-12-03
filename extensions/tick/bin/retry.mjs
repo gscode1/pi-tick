@@ -76,17 +76,19 @@ export function retryLine(job) {
 //   parseComplete  every stdout line was parsed (none malformed or dropped)
 //   forcedDrain    the streams were cut off before they closed
 //   transcriptError  a transcript write failed
-//   slashCommand   an RPC slash-command job (its handler can act without tools)
+//   retryAllowed   the adapter's say (lifecycle.getRetryFacts): false for a run
+//                  whose output cannot rule out a side effect, e.g. a command
+//                  job, or a pi slash-command job whose handler can act
+//                  without tools
 // Rule: retry only when no side effect can have happened. A child that never
-// spawned is always safe. A pi run is safe when it failed (non-zero exit or a
-// model error) with a fully observed, tool-free event stream. A command job's
-// stdout says nothing about side effects, so it retries on spawn failure only.
-// Limits, kills, signals and successes are never retried.
-export function attemptRetryable(record, facts, agent) {
+// spawned is always safe. Otherwise an adapter-approved run is safe when it
+// failed (non-zero exit or a model error) with a fully observed, tool-free
+// event stream. Limits, kills, signals and successes are never retried.
+export function attemptRetryable(record, facts) {
   if (!record || record.exitCode === 0) return false;
   if (facts.transcriptError) return false; // would only fail the same way again
   if (record.reason === "spawn_error") return facts.spawned === false;
-  if (agent !== "pi" || facts.slashCommand) return false;
+  if (facts.retryAllowed !== true) return false;
   if (record.reason !== "exit_code" && record.reason !== "model_error") return false;
   if (facts.forcedDrain) return false;
   return facts.spawned === true && facts.parseComplete === true && facts.toolEvidence === false;

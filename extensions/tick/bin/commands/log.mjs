@@ -112,7 +112,7 @@ export function cmdLog(argv, { stdout = process.stdout, stderr = process.stderr 
     `${durationSeconds(r.startedAt, r.finishedAt)}s`,
     String(r.exitCode),
     ...(showAttempt ? [attemptLabel(r)] : []),
-    r.tokens ? `${r.tokens.input}/${r.tokens.output}` : "",
+    r.tokens ? `${r.tokens.input}/${r.tokens.output}${Number.isFinite(r.costUsd) ? ` $${r.costUsd.toFixed(4)}` : ""}` : "",
     ...(showBranch ? [r.branch ? `${r.branch}${r.diffstat ? ` (${r.diffstat.filesChanged}f +${r.diffstat.insertions} -${r.diffstat.deletions})` : ""}` : ""] : []),
     r.transcriptPath || "",
     r.error || (r.worktreeError ? `worktree: ${r.worktreeError}` : "") || (r.reason === "skipped" ? "skipped" : ""),

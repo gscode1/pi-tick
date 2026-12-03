@@ -9,8 +9,9 @@ import { retryLine } from "../retry.mjs";
 import { readTail, compareNewestFirst, tailRunLines } from "../format.mjs";
 import {
   listTranscriptFiles, parseTranscriptFilename, findRunRecord,
-  formatRunHeader, prettyPrintTranscript,
+  formatRunHeader,
 } from "../transcript-view.mjs";
+import { agentAdapter } from "../agents/index.mjs";
 
 // Upper bound on how much of a transcript `show` loads into memory. Larger
 // transcripts are tailed (the newest SHOW_MAX_BYTES), with a note.
@@ -144,45 +145,17 @@ export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr
   if (!noMeta) stdout.write(formatRunHeader(file, rec, id) + "\n");
   if (truncNote) stdout.write(truncNote + "\n");
 
-  // Optionally trim to the last N assistant turns. A "turn" is one
-  // assistant `message_end`. We keep everything from the Nth-to-last turn
-  // onwards (including the user prompt that precedes it, if any).
-  let viewEvents = events;
-  if (tailTurns !== null && tailTurns > 0) {
-    const turnIdxs = [];
-    for (let i = 0; i < events.length; i++) {
-      const e = events[i];
-      if (e && e.type === "message_end" && e.message && e.message.role === "assistant") {
-        turnIdxs.push(i);
-      }
-    }
-    if (turnIdxs.length > tailTurns) {
-      const start = turnIdxs[turnIdxs.length - tailTurns];
-      // Walk back to include the user prompt that triggered this turn, if
-      // it lives within a few events.
-      let userStart = start;
-      for (let j = start - 1; j >= Math.max(0, start - 4); j--) {
-        const e = events[j];
-        if (e && e.type === "message_end" && e.message && e.message.role === "user") {
-          userStart = j;
-          break;
-        }
-      }
-      viewEvents = events.slice(userStart);
-    }
-  }
-
-  // Command jobs store plain script output (which may itself be JSON
-  // lines), not agent events: show it verbatim.
-  // pi RunRecords carry no `agent`; a corrupt or too-new catalog must not
-  // make an old run unviewable, so fall back to pi.
+  // The job's agent decides how the transcript is rendered (and how --tail
+  // counts turns). Records from before `agent` existed are pi; an agent this
+  // build does not know is shown as pi would.
+  // A corrupt or too-new catalog must not make an old run unviewable.
   let agent = rec?.agent;
   if (!agent) {
     try { agent = findJob(loadCatalog(), id)?.agent; } catch { /* treat as pi */ }
   }
-  const body = agent === "command"
-    ? lineSource.filter((l) => l.trim()).join("\n")
-    : prettyPrintTranscript(viewEvents);
+  let adapter;
+  try { adapter = agentAdapter(agent); } catch { adapter = agentAdapter("pi"); }
+  const body = adapter.renderTranscript({ events, lines: lineSource, tailTurns });
   if (body.length === 0) {
     stdout.write("(no renderable content in this transcript)\n");
   } else {

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import * as runner from "../extensions/tick/bin/runner.mjs";
 import * as registry from "../extensions/tick/bin/run-registry.mjs";
-import { buildRunArgs } from "../extensions/tick/bin/agents/pi.mjs";
+import { plan as buildRunArgs } from "../extensions/tick/bin/agents/pi.mjs";
 import { cmdKill } from "../extensions/tick/bin/commands/kill.mjs";
 
 let tempDir: string;
@@ -41,7 +41,7 @@ const runs = () => {
 
 function opts(extra: object = {}) {
   return {
-    piPath: "/usr/bin/pi", transcriptsDir: join(tempDir, "transcripts"), logsDir: join(tempDir, "logs"),
+    executable: "/usr/bin/pi", transcriptsDir: join(tempDir, "transcripts"), logsDir: join(tempDir, "logs"),
     envPath: "/usr/bin:/bin", stderr: { write: () => {} }, ...extra,
   };
 }
@@ -142,10 +142,10 @@ test("/tf args: quoted values keep their spaces; bare values and '=' in values s
 
 test("/tf prompt spanning multiple lines is still a taskflow prompt (not RPC mode)", () => {
   const plan = buildRunArgs({ prompt: '/tf:x a=1\nb="two\nlines"\nc=3' }, {});
-  assert.equal(plan.isSlashCommand, false);
+  assert.equal(plan.stdin, "ignore");
   assert.ok(plan.args.includes("--tools"));
   assert.deepEqual(tfArgs('/tf:x a=1\nb="two\nlines"\nc=3'), { a: "1", b: "two\nlines", c: "3" });
-  assert.equal(buildRunArgs({ prompt: "/compact\nnow" }, {}).isSlashCommand, true);
+  assert.equal(buildRunArgs({ prompt: "/compact\nnow" }, {}).stdin, "rpc");
 });
 
 // ── 4 + 5. runner signal handling (handlers are exercised via process.emit) ──

@@ -83,7 +83,7 @@ ${mode === "exit0" ? `writeFileSync(${JSON.stringify(doneFile)}, "1"); d.unref()
 function baseOpts(extra = {}) {
   return {
     nodePath: process.execPath,
-    piPath: "",
+    executable: "",
     transcriptsDir: join(tempDir, "transcripts"),
     logsDir: join(tempDir, "logs"),
     envPath: process.env.PATH,
@@ -105,7 +105,7 @@ test("kill: SIGKILLs the process group when a descendant ignores SIGTERM, and th
   const stub = makeTreeStub("term-victim");
   let desc: number | null = null;
   try {
-    const p = runner.runJob(job("kill-tree", { killGraceMs: 30000 }), "manual", baseOpts({ piPath: stub.script, drainMs: 300 }));
+    const p = runner.runJob(job("kill-tree", { killGraceMs: 30000 }), "manual", baseOpts({ executable: stub.script, drainMs: 300 }));
     assert.ok(await waitFor(() => !!stub.descPid() && !!stub.piPid() && !!registry.readActiveRun("kill-tree")?.childPid), "tree is up and descendant has installed its SIGTERM trap");
     desc = stub.descPid();
     const t0 = Date.now();
@@ -123,7 +123,7 @@ test("kill: signals the group even when the leader is already dead (no alreadyDe
   const stub = makeTreeStub("exit0");
   let desc: number | null = null;
   try {
-    const p = runner.runJob(job("kill-orphan", { timeoutMs: 0 }), "manual", baseOpts({ piPath: stub.script, drainMs: 4000 }));
+    const p = runner.runJob(job("kill-orphan", { timeoutMs: 0 }), "manual", baseOpts({ executable: stub.script, drainMs: 4000 }));
     assert.ok(await waitFor(() => existsSync(stub.doneFile)));
     desc = stub.descPid();
     // wait until pi (the group leader) is gone but the descendant is alive
@@ -147,7 +147,7 @@ test("runner: pi exits 0 with a background process holding stdout -> recorded su
     const t0 = Date.now();
     // wall timeout shorter than the drain window: must NOT become `timeout`
     const rec = await withTimeout(
-      runner.runJob(job("drain", { timeoutMs: 1500 }), "manual", baseOpts({ piPath: stub.script, drainMs: 2500 })), 10000, "runJob");
+      runner.runJob(job("drain", { timeoutMs: 1500 }), "manual", baseOpts({ executable: stub.script, drainMs: 2500 })), 10000, "runJob");
     desc = stub.descPid();
     assert.equal(rec.reason, "exit_code");
     assert.equal(rec.exitCode, 0);
@@ -194,7 +194,7 @@ test("kill flag is not applied to a clean exit 0 that finished before the kill w
   const stub = makeTreeStub("exit0");
   let desc: number | null = null;
   try {
-    const p = runner.runJob(job("flag", { timeoutMs: 0 }), "manual", baseOpts({ piPath: stub.script, drainMs: 4000 }));
+    const p = runner.runJob(job("flag", { timeoutMs: 0 }), "manual", baseOpts({ executable: stub.script, drainMs: 4000 }));
     assert.ok(await waitFor(() => existsSync(stub.doneFile)));
     desc = stub.descPid();
     assert.ok(await waitFor(() => !alive(stub.piPid()!)), "pi has exited cleanly");
@@ -287,7 +287,7 @@ test("runner: signal handlers are opt-in (an in-process runJob adds none)", asyn
   const stub = makeTreeStub("exit0");
   let desc: number | null = null;
   try {
-    const p = runner.runJob(job("noh", { timeoutMs: 0 }), "manual", baseOpts({ piPath: stub.script, drainMs: 100 }));
+    const p = runner.runJob(job("noh", { timeoutMs: 0 }), "manual", baseOpts({ executable: stub.script, drainMs: 100 }));
     assert.ok(await waitFor(() => !!stub.piPid()));
     assert.deepEqual([process.listenerCount("SIGTERM"), process.listenerCount("SIGINT")], before);
     await withTimeout(p, 6000, "runJob");

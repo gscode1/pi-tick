@@ -69,7 +69,7 @@ export async function createTick(params, { stdout = process.stdout, stderr = pro
   let agent;
   try { agent = agentAdapter(params.agent == null ? "pi" : String(params.agent)).id; }
   catch (err) { fail(err.message, 2); }
-  if (agent === "command" && model) fail(`command jobs run a shell command and take no --model`, 2);
+  if (model && !agentAdapter(agent).supportsModel) fail(`${agent} jobs take no --model`, 2);
   const onComplete = params.onComplete == null ? null : params.onComplete;
   if (onComplete !== null && (typeof onComplete !== "string" || !isAbsolute(onComplete))) {
     fail(`--on-complete must be an absolute path to an executable`, 2);

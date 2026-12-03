@@ -1,6 +1,9 @@
-// agents/pi.mjs — the pi adapter: argv for a job's pi invocation and the
-// RPC/JSON event lifecycle that tracks its outcome. Moved verbatim from
-// runner.mjs; runner.mjs owns process lifetime, timers and storage.
+// agents/pi.mjs — the pi adapter: argv for a job's pi invocation, the
+// RPC/JSON event lifecycle that tracks its outcome, and the other pi-specific
+// hooks of the adapter interface (see agents/index.mjs). runner.mjs owns
+// process lifetime, timers and storage.
+import { substituteWhenStdout } from "../guard.mjs";
+import { prettyPrintTranscript } from "../transcript-view.mjs";
 
 function taskflowPrompt(prompt) {
   const text = String(prompt).trim();
@@ -47,16 +50,21 @@ export function protectPromptArg(prompt) {
 
 // ─── Phase: spawn plan ──────────────────────────────────────────────────
 // Pure: which pi invocation mode a job runs under and the argv that follow
-// from it. Slash-command jobs run via pi's RPC mode; everything else
-// (including saved taskflows — /tf itself expands to a model turn, and
-// unconstrained scheduled runs often pick the wrong first tool) runs as a
-// one-shot prompt.
+// from it. Slash-command jobs run via pi's RPC mode (stdin "rpc": the prompt
+// is written as a JSON line and stdin stays open until the turn ends);
+// everything else (including saved taskflows — /tf itself expands to a model
+// turn, and unconstrained scheduled runs often pick the wrong first tool)
+// runs as a one-shot prompt (stdin "ignore").
 //
-// `promptText` is the prompt with `{{when.stdout}}` filled in. Which mode the
-// job runs in is decided from the ORIGINAL job.prompt only, so guard output
-// (possibly from untrusted data) can never turn a prompt into a slash command
-// or a taskflow call; promptText only supplies the text that is sent.
-export function buildRunArgs(job, { defaultModel, promptText = job.prompt }) {
+// The prompt is the job's with `{{when.stdout}}` filled in (empty without a
+// guard). Which mode the job runs in is decided from the ORIGINAL job.prompt
+// only, so guard output (possibly from untrusted data) can never turn a prompt
+// into a slash command or a taskflow call; the substituted text only supplies
+// the text that is sent.
+//
+// Returns { args, stdin, prompt, effectiveModel }.
+export function plan(job, { defaultModel, whenStdout = "" } = {}) {
+  const promptText = substituteWhenStdout(job.prompt, whenStdout ?? "");
   const tfBase = taskflowPrompt(job.prompt);
   const tfPrompt = tfBase && (taskflowPrompt(promptText) ?? tfBase);
   const isSlashCommand = !tfBase && job.prompt.trimStart().startsWith("/");
@@ -70,7 +78,62 @@ export function buildRunArgs(job, { defaultModel, promptText = job.prompt }) {
     if (!tfPrompt && text.trimStart().startsWith("/")) text = ` ${text}`;
     args.push(protectPromptArg(text));
   }
-  return { isSlashCommand, args, effectiveModel };
+  return { args, stdin: isSlashCommand ? "rpc" : "ignore", prompt: promptText, effectiveModel };
+}
+
+// ─── Other adapter hooks ────────────────────────────────────────────────
+
+// Run-mode facts about a job, from its original prompt: whether it is a
+// saved-taskflow invocation, whose final text may carry a failure report.
+export function classify(job) {
+  return { taskflow: isTaskflowPrompt(job.prompt) };
+}
+
+// The `tokens` of a run record from the last usage object pi reported
+// (`input`/`output`, or `inputTokens`/`outputTokens`).
+export function usage(raw) {
+  if (!raw) return null;
+  return { input: raw.input || raw.inputTokens || 0, output: raw.output || raw.outputTokens || 0 };
+}
+
+// A stdout line past the runner's size cap is dropped unparsed; the end-of-turn
+// marker is still recognised from its head so RPC stdin gets closed instead of
+// the job hanging to the wall timeout. Returns a line for the lifecycle, or null.
+export function onOversizedLine(head) {
+  const endType = /^\s*\{\s*"type"\s*:\s*"(agent_end|agent_settled)"/.exec(head.slice(0, 256))?.[1];
+  return endType ? `{"type":"${endType}"}` : null;
+}
+
+// What `pi-tick show` prints for a transcript: `events` are its parsed JSON
+// lines. With `tailTurns`, only the last N assistant turns (one assistant
+// `message_end` each) are kept, from the user prompt that precedes the first
+// kept turn if that lies within a few events.
+export function renderTranscript({ events, tailTurns = null }) {
+  let viewEvents = events;
+  if (tailTurns !== null && tailTurns > 0) {
+    const turnIdxs = [];
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i];
+      if (e && e.type === "message_end" && e.message && e.message.role === "assistant") {
+        turnIdxs.push(i);
+      }
+    }
+    if (turnIdxs.length > tailTurns) {
+      const start = turnIdxs[turnIdxs.length - tailTurns];
+      // Walk back to include the user prompt that triggered this turn, if
+      // it lives within a few events.
+      let userStart = start;
+      for (let j = start - 1; j >= Math.max(0, start - 4); j--) {
+        const e = events[j];
+        if (e && e.type === "message_end" && e.message && e.message.role === "user") {
+          userStart = j;
+          break;
+        }
+      }
+      viewEvents = events.slice(userStart);
+    }
+  }
+  return prettyPrintTranscript(viewEvents);
 }
 
 // stopReasons of a final assistant message that mean the turn did not finish.
@@ -121,7 +184,8 @@ export function eventShowsTool(evt) {
 const SETTLE_GRACE_MS = 1000;
 const RPC_UI_DIALOGS = new Set(["select", "confirm", "input", "editor"]);
 
-export function createRpcLifecycle({ isSlashCommand, child }) {
+export function createRpcLifecycle(plan, child) {
+  const isSlashCommand = plan.stdin === "rpc";
   let agentStarted = false;
   let closeTimer = null;
   let settleTimer = null;
@@ -228,7 +292,9 @@ export function createRpcLifecycle({ isSlashCommand, child }) {
     getLastUsage: () => lastUsage,
     getFinalText: () => finalText,
     getFinalError: () => finalError,
-    // { toolEvidence, parseComplete }: see the notes above createRpcLifecycle.
-    getRetryFacts: () => ({ toolEvidence, parseComplete }),
+    // { toolEvidence, parseComplete, retryAllowed }: see the notes above
+    // createRpcLifecycle. A slash-command (RPC) job is never retried: its
+    // handler can act without any tool call.
+    getRetryFacts: () => ({ toolEvidence, parseComplete, retryAllowed: !isSlashCommand }),
   };
 }
