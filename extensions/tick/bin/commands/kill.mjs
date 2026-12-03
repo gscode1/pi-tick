@@ -7,6 +7,7 @@
 import { RUNTIME_DEFAULTS } from "../catalog.mjs";
 import { parseFlags, flagOptionalU32 } from "../argv.mjs";
 import { fail } from "../errors.mjs";
+import { validateId } from "../validate.mjs";
 import { killActiveRun } from "../run-registry.mjs";
 
 export async function cmdKill(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
@@ -14,6 +15,7 @@ export async function cmdKill(argv, { stdout = process.stdout, stderr = process.
   const pos = flags._;
   if (pos.length < 1) fail(`kill requires a job id`, 2);
   const id = pos[0];
+  validateId(id);
   const graceMs = flagOptionalU32(flags, "grace-ms", { allowZero: false }) ?? RUNTIME_DEFAULTS.killGraceMs;
 
   const result = await killActiveRun(id, { graceMs });

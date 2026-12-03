@@ -2689,7 +2689,7 @@ test("corrupt config.json: run still executes with the default model, once job r
   }
 });
 
-test("corrupt config.json: `config get` reports the problem, `config set` repairs the file", async () => {
+test("corrupt config.json: `config get` and `config set` both report the problem; the file is not overwritten (#94)", async () => {
   const catalog = await import("../extensions/tick/bin/catalog.mjs");
   await withTempDir(async (dir) => {
     const env = setupEnv({ dataDir: dir, plistDir: join(dir, "agents") });
@@ -2701,8 +2701,11 @@ test("corrupt config.json: `config get` reports the problem, `config set` repair
         async () => withEnv(env, () => cmdConfig(["get", "default-model"], c.io)),
         (e: any) => e instanceof PiTickError && /invalid/.test(e.message),
       );
-      assert.equal(await withEnv(env, () => cmdConfig(["set", "default-model", "m1"], c.io)), 0);
-      assert.equal(await withEnv(env, () => loadConfig().defaultModel), "m1");
+      await assert.rejects(
+        async () => withEnv(env, () => cmdConfig(["set", "default-model", "m1"], c.io)),
+        (e: any) => e instanceof PiTickError && /invalid/.test(e.message),
+      );
+      assert.equal(readFileSync(join(dir, "config.json"), "utf8"), "{oops");
     } finally { teardownEnv(env); }
   });
 });

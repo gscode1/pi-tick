@@ -1,6 +1,6 @@
 // commands/config.mjs — `pi-tick config <set|get|unset> <key> [value]`.
 
-import { ensureDataDirs, loadConfig, saveConfig } from "../catalog.mjs";
+import { ensureDataDirs, loadConfig, updateConfig } from "../catalog.mjs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
 import { isAbsolute, resolve } from "node:path";
@@ -50,17 +50,18 @@ export function cmdConfig(argv, { stdout = process.stdout, stderr = process.stde
     const trimmed = String(raw).trim();
     if (trimmed.length === 0) fail(`config set ${key}: value must be non-empty`, 2);
     const value = entry.normalize ? entry.normalize(trimmed) : trimmed;
-    const cfg = loadConfig({ stderr });
-    saveConfig(entry.write(cfg, value));
-    stdout.write(`${key}=${value}\n`);
-    return 0;
+    // Validation above throws synchronously; only the locked write is async.
+    return updateConfig((cfg) => entry.write(cfg, value)).then(() => {
+      stdout.write(`${key}=${value}\n`);
+      return 0;
+    });
   }
 
   if (sub === "unset") {
-    const cfg = loadConfig({ stderr });
-    saveConfig(entry.write(cfg, null));
-    stdout.write(`${key} unset\n`);
-    return 0;
+    return updateConfig((cfg) => entry.write(cfg, null)).then(() => {
+      stdout.write(`${key} unset\n`);
+      return 0;
+    });
   }
 
   fail(`config: unknown subcommand '${sub}'; expected set|get|unset`, 2);

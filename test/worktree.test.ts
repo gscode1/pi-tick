@@ -382,27 +382,27 @@ test("worktree root: job --worktree-dir > config worktree-dir > <dataDir>/worktr
 test("worktree root: `pi-tick run` reads the config's worktree-dir", async () => {
   const { dir, repo } = setup();
   const cfgRoot = join(dir, "cfg-root");
-  cmdConfig(["set", "worktree-dir", cfgRoot], { stdout: quiet, stderr: quiet });
+  await cmdConfig(["set", "worktree-dir", cfgRoot], { stdout: quiet, stderr: quiet });
   await add(repo, "viarun", `pwd -P > ${join(dir, "where.txt")}`);
   assert.equal(await cmdRun(["viarun", "--manual"], { stdout: quiet, stderr: quiet }), 0);
   assert.match(readFileSync(join(dir, "where.txt"), "utf8").trim(), new RegExp(`^${cfgRoot}/viarun/[0-9a-f]{8}$`));
 });
 
-test("config worktree-dir: absolute only; get/unset work", () => {
+test("config worktree-dir: absolute only; get/unset work", async () => {
   const { dir } = setup();
   const out = capture();
   assert.throws(() => cmdConfig(["set", "worktree-dir", "relative/dir"], { stdout: quiet, stderr: quiet }), /must be an absolute path/);
-  assert.equal(cmdConfig(["set", "worktree-dir", `${dir}/wt/`], { stdout: out.stream, stderr: quiet }), 0);
+  assert.equal(await cmdConfig(["set", "worktree-dir", `${dir}/wt/`], { stdout: out.stream, stderr: quiet }), 0);
   assert.equal(out.text(), `worktree-dir=${dir}/wt\n`);
   assert.equal(loadConfig({ stderr: quiet }).worktreeDir, `${dir}/wt`);
   const got = capture();
   cmdConfig(["get", "worktree-dir"], { stdout: got.stream, stderr: quiet });
   assert.equal(got.text(), `${dir}/wt\n`);
-  cmdConfig(["unset", "worktree-dir"], { stdout: quiet, stderr: quiet });
+  await cmdConfig(["unset", "worktree-dir"], { stdout: quiet, stderr: quiet });
   assert.equal(loadConfig({ stderr: quiet }).worktreeDir, null);
   // default-model is untouched by it.
-  cmdConfig(["set", "default-model", "m1"], { stdout: quiet, stderr: quiet });
-  cmdConfig(["set", "worktree-dir", dir], { stdout: quiet, stderr: quiet });
+  await cmdConfig(["set", "default-model", "m1"], { stdout: quiet, stderr: quiet });
+  await cmdConfig(["set", "worktree-dir", dir], { stdout: quiet, stderr: quiet });
   assert.equal(loadConfig({ stderr: quiet }).defaultModel, "m1");
 });
 
@@ -614,7 +614,7 @@ test("delete: keeps tick/* branches (and says how to remove them) and cleans lef
   fakeWorktree(cfgRoot, "cafebabe");
   mkdirSync(join(cfgRoot, "gone", "my-notes"), { recursive: true }); // not a run dir
   mkdirSync(join(cfgRoot, "gone", "0badc0de", ".git"), { recursive: true }); // .git is a directory: a real repo
-  cmdConfig(["set", "worktree-dir", cfgRoot], { stdout: quiet, stderr: quiet });
+  await cmdConfig(["set", "worktree-dir", cfgRoot], { stdout: quiet, stderr: quiet });
 
   const out = capture();
   assert.equal(await cmdDelete(["gone"], { stdout: out.stream, stderr: quiet }), 0);
