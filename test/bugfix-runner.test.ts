@@ -264,3 +264,18 @@ test("extractStderrSignature prefers a line naming the error over a trailing pat
   const buf = "No API key found for anthropic.\n\nUse /login or set an API key.\nSee docs: /usr/lib/node_modules/pi/docs/providers.md\n";
   assert.equal(runner.extractStderrSignature(buf), "No API key found for anthropic.");
 });
+
+// ── stderr must not be spliced into a stdout JSON line in the transcript (#87) ──
+test("runJob: stderr arriving mid stdout line lands in the transcript on a line boundary", async () => {
+  const child = mockChild();
+  const p = runner.runJob(job("stderr-splice", { prompt: "/cmd" }), "manual", opts({ spawnFn: () => child }));
+  const line = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "final answer" }] } });
+  child.stdout.emit("data", Buffer.from(line.slice(0, 40)));
+  child.stderr.emit("data", Buffer.from("(node) warning: x\n"));
+  child.stderr.emit("data", Buffer.from("partial"));
+  child.stdout.emit("data", Buffer.from(line.slice(40) + "\n"));
+  child.emit("close", 0, null);
+  const res = await p;
+  const lines = readFileSync(res.transcriptPath, "utf8").split("\n");
+  assert.deepEqual(lines, [line, "(node) warning: x", "partial", ""]);
+});

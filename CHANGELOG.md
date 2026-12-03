@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Transcripts: a stderr chunk arriving in the middle of a stdout JSON line no longer splices into it (which made `show` drop that turn); stderr is now written only as whole lines at stdout line boundaries (#87).
+- `show` no longer throws on a corrupt or too-new `jobs.json` when viewing a pi run; `show`/`log` find the run record of transcripts older than the last 5000 runs; a single over-long tool-result line now gets a `…(truncated)` marker (#87).
+- `help`: the `show --raw | jq` example strips the `event: ` prefix; `readTail` stats the open file descriptor instead of the path (#87).
 - A stop or `pi-tick kill` that arrived while the `--when` guard was running no longer starts the agent when the guard still passes: the run is recorded `guard_failed` (#86).
 - Output from a background descendant after the agent exited no longer relabels the finished run `idle_timeout` or `output_cap` (#86).
 - NUL bytes in `--when` guard output are dropped instead of making the spawn fail (`spawn_error`, retried every attempt) (#86).

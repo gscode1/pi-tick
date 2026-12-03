@@ -1017,21 +1017,37 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
   const stderrDecoder = new StringDecoder("utf8");
   const stdoutDecoder = new StringDecoder("utf8");
 
+  // stdout and stderr share one transcript file. A stderr chunk landing inside
+  // an unfinished stdout JSON line would corrupt it, so stderr is held back and
+  // written only as whole lines while stdout sits at a line boundary.
+  let stdoutMidLine = false;
+  let stderrPending = "";
+  const writeTranscript = (s) => {
+    if (s.length > 0 && transcriptStream && !transcriptWriteError) transcriptStream.write(s);
+  };
+  const flushStderr = () => {
+    const nl = stderrPending.lastIndexOf("\n");
+    if (stdoutMidLine || nl === -1) return;
+    writeTranscript(stderrPending.slice(0, nl + 1));
+    stderrPending = stderrPending.slice(nl + 1);
+  };
+
   child.stderr.on("data", (chunk) => {
     const { text: s, capped } = decodeWithCap(chunk, stderrDecoder, outputBudget, maxOutputBytes);
     if (capped) controls.killChild("output_cap");
     stderrBuf = (stderrBuf + s).slice(-16384);
-    if (s.length > 0 && transcriptStream && !transcriptWriteError) {
-      transcriptStream.write(s);
-    }
+    stderrPending += s;
+    flushStderr();
     if (chunk.length > 0) controls.resetIdleTimer();
   });
 
   child.stdout.on("data", (chunk) => {
     const { text: s, capped } = decodeWithCap(chunk, stdoutDecoder, outputBudget, maxOutputBytes);
     if (capped) controls.killChild("output_cap");
-    if (s.length > 0 && transcriptStream && !transcriptWriteError) {
-      transcriptStream.write(s);
+    if (s.length > 0) {
+      writeTranscript(s);
+      stdoutMidLine = !s.endsWith("\n");
+      flushStderr();
     }
     let rest = s;
     let nlIdx;
@@ -1093,6 +1109,7 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
       else if (!lineOverflow && lineBuf.trim()) rpc.handleLine(lineBuf);
       lineBuf = "";
 
+      if (stderrPending) writeTranscript((stdoutMidLine ? "\n" : "") + stderrPending + (stderrPending.endsWith("\n") ? "" : "\n"));
       if (transcriptStream) {
         await new Promise(r => transcriptStream.end(r));
         transcriptStream = null;
