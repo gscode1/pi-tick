@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Transcripts: a stderr chunk arriving in the middle of a stdout JSON line no longer splices into it (which made `show` drop that turn); stderr is now written only as whole lines at stdout line boundaries (#87).
+- `show` no longer throws on a corrupt or too-new `jobs.json` when viewing a pi run; `show`/`log` find the run record of transcripts older than the last 5000 runs; a single over-long tool-result line now gets a `…(truncated)` marker (#87).
+- `help`: the `show --raw | jq` example strips the `event: ` prefix; `readTail` stats the open file descriptor instead of the path (#87).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

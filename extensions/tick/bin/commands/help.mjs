@@ -105,7 +105,7 @@ per job, whichever comes first.
 The chat view renders the user prompt, the agent's thinking, tool calls
 and results, and the final answer — like reading a pi session, with
 verbose JSON metadata stripped. Pipe --raw output to jq to filter events:
-  pi-tick show <id> --raw | grep '"type":"tool_result_end"' | jq .
+  pi-tick show <id> --raw | sed 's/^event: //' | jq 'select(.type == "message_end")'
 `;
 
 export function cmdHelp(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {

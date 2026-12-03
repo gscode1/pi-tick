@@ -174,7 +174,12 @@ export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr
 
   // Command jobs store plain script output (which may itself be JSON
   // lines), not agent events: show it verbatim.
-  const agent = rec?.agent ?? findJob(loadCatalog(), id)?.agent;
+  // pi RunRecords carry no `agent`; a corrupt or too-new catalog must not
+  // make an old run unviewable, so fall back to pi.
+  let agent = rec?.agent;
+  if (!agent) {
+    try { agent = findJob(loadCatalog(), id)?.agent; } catch { /* treat as pi */ }
+  }
   const body = agent === "command"
     ? lineSource.filter((l) => l.trim()).join("\n")
     : prettyPrintTranscript(viewEvents);
