@@ -10,7 +10,7 @@ import { activeBackend } from "../backend-info.mjs";
 import { exactPlistFiles } from "../backends/launchd.mjs";
 
 export async function cmdDelete(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: [], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`delete requires a job id`, 2);
   const id = pos[0];

@@ -26,7 +26,7 @@ export const CONFIG_KEYS = {
 };
 
 export function cmdConfig(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: [], positionals: 3 });
   const pos = flags._;
   if (pos.length < 1) fail(`config requires a subcommand: set|get|unset`, 2);
   const sub = pos[0];

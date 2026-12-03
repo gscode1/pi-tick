@@ -49,7 +49,7 @@ async function unregisterQuietly(id, stderr, what) {
 // `runOptions` is for tests only (dispatch never passes it): extra runJob
 // options such as a spawn stub or the clock/sleep that drive retry waits.
 export async function cmdRun(argv, { stdout = process.stdout, stderr = process.stderr, runOptions = {} } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["manual","no-when"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`run requires a job id`, 2);
   const id = pos[0];

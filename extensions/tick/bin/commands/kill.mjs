@@ -10,7 +10,7 @@ import { fail } from "../errors.mjs";
 import { killActiveRun } from "../run-registry.mjs";
 
 export async function cmdKill(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv);
+  const flags = parseFlags(argv, { flags: ["grace-ms"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`kill requires a job id`, 2);
   const id = pos[0];

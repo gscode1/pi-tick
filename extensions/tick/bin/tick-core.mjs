@@ -57,10 +57,17 @@ async function dispatch(argv, { stdout, stderr }) {
     return cmdHelp([], { stdout, stderr });
   }
 
-  const handler = COMMANDS[sub];
+  // hasOwn: "constructor"/"toString" must not resolve to Object.prototype members.
+  const handler = Object.hasOwn(COMMANDS, sub) ? COMMANDS[sub] : undefined;
   if (!handler) {
     stderr.write(`pi-tick: unknown subcommand: ${sub}\n`);
     return 1;
+  }
+  // `delete a1 --help` must show help, not delete. Only tokens before a bare
+  // `--` count: after it everything is a positional.
+  const end = rest.indexOf("--");
+  if ((end === -1 ? rest : rest.slice(0, end)).some((a) => a === "--help" || a === "-h")) {
+    return cmdHelp([], { stdout, stderr });
   }
   return handler(rest, { stdout, stderr });
 }
