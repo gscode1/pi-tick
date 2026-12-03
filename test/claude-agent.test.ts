@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, realpathSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
 import { agentAdapter } from "../extensions/tick/bin/agents/index.mjs";
 import {
   plan, createLifecycle, env as claudeEnv, usage, toChatEvents, summarizeDenials, NO_RESULT_ERROR, CLAUDE_BASE_ARGS,
@@ -150,7 +151,9 @@ test("claude transcript: chat view shows tool calls, results and the final text 
 test("bin-resolve: augmentedPath puts extra agent dirs right after the tool dirs", () => {
   const p = augmentedPath("/usr/bin", { extraDirs: ["/opt/agent/bin"] }).split(":");
   assert.ok(p.includes("/opt/agent/bin"));
-  assert.ok(p.indexOf("/opt/agent/bin") < p.indexOf("/opt/homebrew/bin"));
+  // Compare with a fallback dir that is never a tool dir: /opt/homebrew/bin is
+  // node's own dir on Homebrew Macs and would come first.
+  assert.ok(p.indexOf("/opt/agent/bin") < p.indexOf(join(homedir(), ".local", "share", "mise", "shims")));
   assert.equal(augmentedPath("/usr/bin"), augmentedPath("/usr/bin", { extraDirs: [] }));
 });
 
