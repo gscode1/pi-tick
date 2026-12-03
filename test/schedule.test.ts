@@ -260,6 +260,27 @@ test("nextFireAt daily 02:30 across a spring-forward gap does not leak 03:30 to 
   });
 });
 
+test("calendar-form next/previous fire step through the repeated DST hour", async () => {
+  const { previousFireAt } = await import("../extensions/tick/bin/schedule.mjs");
+  withTzSync("America/New_York", () => {
+    const hourly = { kind: "interval", value: { minutes: 60, seconds: 0, offset: { minutes: 30, seconds: 0 } } };
+    // 01:40 EDT on 2026-11-01 (05:40Z): next :30 is the second 01:30, in EST (06:30Z), not a past instant.
+    assert.equal(nextFireAt(hourly, new Date("2026-11-01T05:40:00Z")), "2026-11-01T06:30:00.000Z");
+    // 01:40 EST (06:40Z): previous :30 is 01:30 EST (06:30Z), not an hour earlier.
+    assert.equal(previousFireAt(hourly, new Date("2026-11-01T06:40:00Z")).at, "2026-11-01T06:30:00.000Z");
+  });
+});
+
+test("validateOnceAt rejects the second occurrence of a repeated DST hour only", () => {
+  withTzSync("America/New_York", () => {
+    const now = new Date("2026-10-01T00:00:00Z");
+    // 01:30 EDT (first) is fine; 01:30 EST (second) would be matched an hour early.
+    assert.equal(validateOnceAt("2026-11-01T05:30:00Z", { now }), "2026-11-01T05:30:00.000Z");
+    assert.throws(() => validateOnceAt("2026-11-01T06:30:00Z", { now }), /happens twice/);
+    assert.equal(validateOnceAt("2026-11-01T07:30:00Z", { now }), "2026-11-01T07:30:00.000Z");
+  });
+});
+
 test("validateDays rejects prototype keys", () => {
   assert.throws(() => validateDays(["constructor"]), /invalid --day/);
   assert.throws(() => validateDays(["__proto__"]), /invalid --day/);
