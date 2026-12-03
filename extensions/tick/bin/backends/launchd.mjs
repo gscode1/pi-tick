@@ -46,6 +46,17 @@ export function disabledPlistPath(jobId) {
   return join(plistDir(), `${LABEL_PREFIX}${jobId}.plist.disabled`);
 }
 
+// Which of job `jobId`'s plist files exist on disk under that EXACT file name.
+// existsSync/unlinkSync are case-insensitive on default APFS, so `Foo` would
+// otherwise match (and delete) job `foo`'s plist. Compare real directory
+// entries instead.
+export function exactPlistFiles(jobId) {
+  let entries;
+  try { entries = readdirSync(plistDir()); } catch { return []; }
+  const names = [`${LABEL_PREFIX}${jobId}.plist`, `${LABEL_PREFIX}${jobId}.plist.disabled`];
+  return names.filter((n) => entries.includes(n)).map((n) => join(plistDir(), n));
+}
+
 function userUid() {
   return process.getuid ? process.getuid() : 0;
 }
@@ -317,11 +328,13 @@ export const launchdBackend = {
   },
   unregisterAndDelete: async (jobId) => {
     bootout(jobId);
-    try { unlinkSync(plistPath(jobId)); } catch { /* already gone */ }
     // cmdDisable renames the active plist to .disabled, so a deleted-but-
     // previously-disabled job leaves the .disabled file behind unless we
-    // clean it up here. launchd never reads it; it's just clutter.
-    try { unlinkSync(disabledPlistPath(jobId)); } catch { /* already gone */ }
+    // clean it up here. Only exact-case names: never another job's file on a
+    // case-insensitive filesystem.
+    for (const f of exactPlistFiles(jobId)) {
+      try { unlinkSync(f); } catch { /* already gone */ }
+    }
     return { ok: true };
   },
 };

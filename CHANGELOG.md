@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The CLI now waits for stdout/stderr to flush before exiting, so large output piped on macOS (`pi-tick list --json | jq`, `show --raw | ...`) is no longer truncated at 64 KiB; an early-closed reader (`| head`) no longer errors or hangs (#88).
+- `delete` with a wrong-case id (`Foo` for `foo`) no longer removes the real job's launchd plist on case-insensitive APFS: it refuses naming the real id, and orphan plist cleanup only matches exact on-disk file names (#90).
 
 ## [0.4.0] - 2026-12-02
 
