@@ -37,6 +37,18 @@ test("validateDays accepts valid day names and rejects invalid days", () => {
   assert.throws(() => validateDays(["fooday"]), /invalid --day/);
 });
 
+test("validateInterval rejects exponent, hex, padded and oversized values (#91)", () => {
+  for (const bad of ["1e20", "0x5", " 5 ", "5.0", "-1"]) {
+    assert.throws(() => validateInterval(bad as any, 0), /--minutes must be a non-negative integer/, bad);
+    assert.throws(() => validateInterval(0, bad as any), /--seconds must be a non-negative integer/, bad);
+  }
+  assert.throws(() => validateInterval(1, 0, "1e3" as any, 0), /--offset-minutes/);
+  assert.throws(() => validateInterval(40000000, 0), /interval too long/);
+  assert.throws(() => validateInterval(0, 2147483648), /interval too long/);
+  assert.equal(validateInterval("5" as any, "30" as any).minutes, 5);
+  assert.equal(validateInterval(0, 2147483647).seconds, 2147483647);
+});
+
 test("validateInterval enforces minimum 5 seconds", () => {
   assert.throws(() => validateInterval(0, 0), /requires/);
   assert.throws(() => validateInterval(0, 4), /too short/);

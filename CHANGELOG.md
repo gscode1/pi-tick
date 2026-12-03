@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `extension_ui_request` dialogs (select/confirm/input/editor) are answered as cancelled instead of hanging until the wall timeout (#83).
 - A slash prompt with leading whitespace is sent left-trimmed, matching the mode decision, so it invokes the command (#83).
 - The stderr error signature now prefers a line containing "error"/"No API key" over a trailing path line (#83).
+- launchd interval jobs shorter than 10s now set `ThrottleInterval`, so `--seconds 5..9` fires at the requested cadence instead of being throttled to ~10s (#91)
+- `--minutes`/`--seconds` (and offsets) now accept only plain decimal integers and a total of at most 2147483647s; `1e20`, `0x5` or `40000000` minutes no longer render an invalid plist (#91)
 
 ## [0.4.0] - 2026-12-02
 

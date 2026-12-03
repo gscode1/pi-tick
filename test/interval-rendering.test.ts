@@ -63,6 +63,15 @@ for (const [name, minutes, off, launchd, cron] of USER_TABLE) {
   });
 }
 
+test("launchd: intervals under 10s lower ThrottleInterval so they are honoured (#91)", () => {
+  const plist = renderPlist(
+    { id: "j1", cwd: "/tmp", schedule: { kind: "interval", value: { minutes: 0, seconds: 5, offset: { minutes: 0, seconds: 0 } } } },
+    POPTS,
+  );
+  assert.match(plist, /<key>StartInterval<\/key>\s*<integer>5<\/integer>\s*<key>ThrottleInterval<\/key>\s*<integer>5<\/integer>/);
+  assert.ok(!plistFor(1).includes("ThrottleInterval"));
+});
+
 test("launchd: no-offset intervals keep StartInterval (7, 10, 15, 45, 60, 90, 120, 180, 1440 minutes)", () => {
   for (const m of [7, 10, 15, 45, 60, 90, 120, 180, 1440]) {
     assert.equal(plistSchedule(plistFor(m)), `I${m * 60}`, `${m}m`);

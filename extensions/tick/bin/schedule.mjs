@@ -73,6 +73,16 @@ export function validateDays(days) {
   }
 }
 
+// launchd's StartInterval is an int32; a larger value renders an invalid plist.
+const MAX_INTERVAL_SECONDS = 2147483647;
+
+// Number() also accepts "1e20", "0x5" and " 5 "; only plain decimal digits are
+// meant. `n` is the already-converted value.
+function isPlainInteger(raw, n) {
+  if (typeof raw === "string" && !/^\d+$/.test(raw)) return false;
+  return Number.isSafeInteger(n) && n >= 0;
+}
+
 // Validate an interval schedule. Accepts an optional phase offset
 // (offsetMinutes, offsetSeconds) that staggers the first fire by N
 // minutes/seconds; cadence is unchanged. The offset is always returned
@@ -84,13 +94,16 @@ export function validateInterval(minutes, seconds, offsetMinutes, offsetSeconds)
   }
   const m = minutes == null ? 0 : Number(minutes);
   const s = seconds == null ? 0 : Number(seconds);
-  if (!Number.isFinite(m) || m < 0 || !Number.isInteger(m)) {
+  if (!isPlainInteger(minutes, m)) {
     fail(`--minutes must be a non-negative integer (got '${String(minutes)}')`, 2);
   }
-  if (!Number.isFinite(s) || s < 0 || !Number.isInteger(s)) {
+  if (!isPlainInteger(seconds, s)) {
     fail(`--seconds must be a non-negative integer (got '${String(seconds)}')`, 2);
   }
   const total = m * 60 + s;
+  if (total > MAX_INTERVAL_SECONDS) {
+    fail(`interval too long: ${total}s; maximum is ${MAX_INTERVAL_SECONDS}s`, 2);
+  }
   const minSeconds = getMinIntervalSeconds();
   if (total < minSeconds) {
     const note = minSeconds >= 60
@@ -102,10 +115,10 @@ export function validateInterval(minutes, seconds, offsetMinutes, offsetSeconds)
   if (offsetSeconds === true) fail(`--offset-seconds requires a value`, 2);
   const om = offsetMinutes == null ? 0 : Number(offsetMinutes);
   const os = offsetSeconds == null ? 0 : Number(offsetSeconds);
-  if (!Number.isFinite(om) || om < 0 || !Number.isInteger(om)) {
+  if (!isPlainInteger(offsetMinutes, om)) {
     fail(`--offset-minutes must be a non-negative integer (got '${String(offsetMinutes)}')`, 2);
   }
-  if (!Number.isFinite(os) || os < 0 || !Number.isInteger(os)) {
+  if (!isPlainInteger(offsetSeconds, os)) {
     fail(`--offset-seconds must be a non-negative integer (got '${String(offsetSeconds)}')`, 2);
   }
   const value = { minutes: m, seconds: s, offset: { minutes: om, seconds: os } };
