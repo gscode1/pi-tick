@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The CLI now waits for stdout/stderr to flush before exiting, so large output piped on macOS (`pi-tick list --json | jq`, `show --raw | ...`) is no longer truncated at 64 KiB; an early-closed reader (`| head`) no longer errors or hangs (#88).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
