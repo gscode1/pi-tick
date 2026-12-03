@@ -536,7 +536,9 @@ the real next wall-clock time.
 - **Standard cron service must be running.** Most Linux distributions
   run `cron`/`crond` by default. If `crontab -l` returns "no crontab
   for \<user\>" the daemon is up but you have no entries yet; that's
-  fine — `pi-tick` will create the first one.
+  fine — `pi-tick` will create the first one (BusyBox's "can't open ...
+  No such file" is treated the same way). `enable` bakes the `PATH` it
+  sees into each crontab line, since cron's own `PATH` is minimal.
 - **No wake from suspend.** Cron (like launchd) does not wake the
   machine. If you suspend your laptop, scheduled fires are missed.
   Same as `pmset schedule` — out of scope here.

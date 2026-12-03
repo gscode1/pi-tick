@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- cron: the `PATH` computed at `enable` is now baked into the crontab line (as launchd already did), so scheduled runs find tools under `~/.cargo/bin`, linuxbrew, npm-global or version-manager dirs (#92).
+- cron: BusyBox's `crontab -l` message for a missing crontab ("can't open ... No such file") counts as empty, so `enable`/`delete` work on a fresh Alpine account (#92).
+- cron: a backslash right before `%` in a path no longer lets cron see a bare `%`, and a newline in the node, CLI or logs path is refused instead of breaking the crontab line (#92).
 - `once`: `--at` in the second occurrence of a repeated DST fall-back hour is refused, since the scheduler would fire at the first occurrence and the run would be rejected as early (#93).
 - Next/previous fire times (`list`, `doctor`) for calendar-form intervals are correct inside the repeated DST hour (#93).
 - `list` no longer drops leftover seconds at one hour or more (`3630s` shows `1h 30s`, not `1h`) (#93).
