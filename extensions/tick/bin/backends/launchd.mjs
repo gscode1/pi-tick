@@ -98,6 +98,11 @@ export function renderPlist(job, opts) {
     if (err) throw new Error(err);
     if (fields.offsetSeconds === 0) {
       scheduleKeys = `  <key>StartInterval</key>\n  <integer>${fields.totalSeconds}</integer>\n`;
+      // launchd won't restart a job more often than ThrottleInterval (default
+      // 10s), so shorter intervals need it lowered to be honoured.
+      if (fields.totalSeconds < 10) {
+        scheduleKeys += `  <key>ThrottleInterval</key>\n  <integer>${fields.totalSeconds}</integer>\n`;
+      }
     } else {
       // StartInterval has no phase, and launchd honours StartInterval and
       // StartCalendarInterval independently, so an offset job is rendered as
