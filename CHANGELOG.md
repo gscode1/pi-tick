@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `once`: `--at` in the second occurrence of a repeated DST fall-back hour is refused, since the scheduler would fire at the first occurrence and the run would be rejected as early (#93).
+- Next/previous fire times (`list`, `doctor`) for calendar-form intervals are correct inside the repeated DST hour (#93).
+- `list` no longer drops leftover seconds at one hour or more (`3630s` shows `1h 30s`, not `1h`) (#93).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
