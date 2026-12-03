@@ -247,3 +247,18 @@ test("a dead runner with a recycled child pid (start time mismatch) is not treat
     assert.ok(alive(victim.pid!), "unrelated process untouched");
   } finally { if (alive(victim.pid!)) process.kill(victim.pid!, "SIGKILL"); }
 });
+
+// ── stderr must not be spliced into a stdout JSON line in the transcript (#87) ──
+test("runJob: stderr arriving mid stdout line lands in the transcript on a line boundary", async () => {
+  const child = mockChild();
+  const p = runner.runJob(job("stderr-splice", { prompt: "/cmd" }), "manual", opts({ spawnFn: () => child }));
+  const line = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "final answer" }] } });
+  child.stdout.emit("data", Buffer.from(line.slice(0, 40)));
+  child.stderr.emit("data", Buffer.from("(node) warning: x\n"));
+  child.stderr.emit("data", Buffer.from("partial"));
+  child.stdout.emit("data", Buffer.from(line.slice(40) + "\n"));
+  child.emit("close", 0, null);
+  const res = await p;
+  const lines = readFileSync(res.transcriptPath, "utf8").split("\n");
+  assert.deepEqual(lines, [line, "(node) warning: x", "partial", ""]);
+});
