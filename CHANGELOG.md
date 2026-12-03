@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run records (and `lastRun`) gain an optional `costUsd` (claude jobs); `log` and `show` print it.
 - `enable` adds the job's agent binary directory to the baked `PATH`; `doctor` reports a `missing-agent` problem when a claude or agy job's binary is not on `PATH`.
 
+### Fixed
+- The CLI now waits for stdout/stderr to flush before exiting, so large output piped on macOS (`pi-tick list --json | jq`, `show --raw | ...`) is no longer truncated at 64 KiB; an early-closed reader (`| head`) no longer errors or hangs (#88).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

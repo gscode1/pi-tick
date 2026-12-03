@@ -51,16 +51,23 @@ if (isMainModule()) {
   if (subargv[0] === "run") enableTerminationHandling();
   const stdout = process.stdout;
   const stderr = process.stderr;
+  // Pipe writes are async on macOS, so exiting right away drops queued output
+  // (#88). Wait until both streams have flushed, then exit with the code.
+  // A reader that closed early (`| head`) raises EPIPE: ignore it, don't hang.
+  for (const s of [stdout, stderr]) s.on("error", () => {});
+  const flush = (s) => new Promise((resolve) => {
+    try { s.write("", () => resolve()); } catch { resolve(); }
+  });
+  const finish = (code) =>
+    Promise.all([flush(stdout), flush(stderr)]).then(() => process.exit(code));
   dispatch(subargv, { stdout, stderr })
-    .then((code) => {
-      process.exit(typeof code === "number" ? code : 0);
-    })
+    .then((code) => finish(typeof code === "number" ? code : 0))
     .catch((err) => {
       if (err instanceof PiTickError) {
         stderr.write(`pi-tick: ${err.message}\n`);
-        process.exit(err.code);
+        return finish(err.code);
       }
       stderr.write(`pi-tick: ${err && err.message ? err.message : err}\n`);
-      process.exit(1);
+      return finish(1);
     });
 }
