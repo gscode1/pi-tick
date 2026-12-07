@@ -256,6 +256,26 @@ test("stale active record with a mismatched process start time is treated as not
   } finally { reap(victim.pid); }
 });
 
+test("start times do not depend on the reader's TZ; records holding local time (<= 0.5.0) still match", () => {
+  const prevTz = process.env.TZ;
+  try {
+    process.env.TZ = "UTC";
+    const utc = registry.processStart(process.pid);
+    process.env.TZ = "Pacific/Kiritimati"; // UTC+14: never equal to UTC's wall clock
+    assert.equal(registry.processStart(process.pid), utc, "same string under another TZ");
+    const legacy = registry.processStart(process.pid, { localTime: true });
+    assert.notEqual(legacy, utc);
+    mkdirSync(join(tempDir, "active"), { recursive: true });
+    for (const start of [utc, legacy]) {
+      writeFileSync(join(tempDir, "active", "tz.json"), JSON.stringify({ jobId: "tz", runId: "r1", startedAt: new Date().toISOString(), pid: process.pid, pidStart: start, childPid: process.pid, childStart: start }));
+      assert.ok(registry.getActiveRun("tz"), `record with start ${start} is live`);
+    }
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+    rmSync(join(tempDir, "active", "tz.json"), { force: true });
+  }
+});
+
 // ── 3 (runner). SIGTERM to a standalone `pi-tick run` ──
 test("runner: SIGTERM to `pi-tick run` kills the child tree, records 'terminated' (143) and clears the active file", async () => {
   const stub = makeTreeStub("term-victim");
