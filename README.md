@@ -98,7 +98,9 @@ pi-tick delete nightly-recap
 Flags for `add`:
 - `--prompt "..."` — required (≤ 16 KB). A prompt that itself starts with `--`
   must use the `=` form, `--prompt='--foo bar'`; otherwise `--foo` is read as a
-  flag. Prompts starting with `-` or `@` reach pi unchanged (#41).
+  flag. Prompts starting with `-` or `@` reach pi as plain text (#41): the
+  prompt goes on stdin, with one leading space added so pi cannot read it as
+  a flag or file reference.
 - `--cwd <abs path>` — required, must exist
 - `--kind interval|daily|weekly|once` — required
 - `--minutes N --seconds N` — for `interval` (min total 5s; see "Interval support" below)
@@ -153,8 +155,10 @@ pi-tick config unset default-model   # back to step 3
 
 Each job runs through an agent adapter (`extensions/tick/bin/agents/`):
 
-- `pi` (default) — runs `pi --mode json` (or `--mode rpc` for `/slash`
-  prompts) with the job's prompt and model.
+- `pi` (default) — runs `pi -p --mode json --no-session` (or
+  `--mode rpc --no-session` for `/slash` prompts) with the job's model and the
+  prompt on stdin. A run fails if pi exits without its final `agent_end`
+  event.
 - `command` — runs the prompt as a shell command line, no model (below).
 - `claude` — runs Claude Code headless (below).
 - `agy` — runs the Antigravity CLI headless (below).
@@ -164,9 +168,9 @@ Each job runs through an agent adapter (`extensions/tick/bin/agents/`):
 `pi-tick add <id> --agent claude --prompt "..." [--model <id>] ...` runs
 
 ```sh
-claude -p --output-format stream-json --verbose --no-session-persistence \
+claude -p --output-format stream-json --verbose \
   --disable-slash-commands --permission-mode acceptEdits --permission-prompts none \
-  --setting-sources user --strict-mcp-config [--model <id>]
+  --setting-sources user --strict-mcp-config [--model <id>] --no-session-persistence
 ```
 
 in the job's `cwd`, with the prompt on stdin (it never appears in argv or
@@ -190,20 +194,22 @@ job's `PATH`, and `run`/`doctor` report a missing `claude` binary.
   change what a scheduled run may do; the trade-off is that project-level
   permissions, hooks and MCP servers you rely on interactively are not
   available either (user-level hooks such as `SessionStart` still run).
-- **Environment.** `CLAUDECODE`, `AI_AGENT` and every `CLAUDE_CODE_*`
-  variable are removed from the child's environment: a `claude` started with
-  them (e.g. `pi-tick run` from inside a Claude Code session) believes it is
-  nested and fails to authenticate.
+- **Environment.** `CLAUDECODE`, `AI_AGENT` and Claude Code's nesting
+  variables (`CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SSE_PORT` and the like)
+  are removed from the child's environment: a `claude` started with them
+  (e.g. `pi-tick run` from inside a Claude Code session) believes it is
+  nested and fails to authenticate. Login variables such as
+  `CLAUDE_CODE_OAUTH_TOKEN` are kept. `GIT_TERMINAL_PROMPT=0` is set.
 - **Prompts.** The CLI swallows a prompt that starts with `/` as a slash
   command even with `--disable-slash-commands`, so pi-tick prepends a single
-  space to such a prompt (also after `{{when.stdout}}` substitution); `-x` and
-  `@file` need no protection on stdin.
+  space to a prompt starting with `/`, `-` or `@` (also after
+  `{{when.stdout}}` substitution).
 - **Outcome.** The stream's final `result` event decides: its text is the run
   summary; `is_error` or a subtype other than `success` (`error_max_turns`,
   `error_max_budget_usd`, `error_during_execution`) fails the run with that
   error (`model_error`), as does a stream with no `result` event. Tokens are
-  the result's cumulative usage (cache reads and writes count as input), and
-  `total_cost_usd` is recorded as `costUsd` (shown by `log` and `show`).
+  the run's usage summed over its results (cache reads and writes count as
+  input), and its cost is recorded as `costUsd` (shown by `log` and `show`).
 - **Model.** `--model` is passed through (`sonnet`, `opus`, a full model id);
   without it claude uses its own default. `config set default-model` is pi's
   and does not apply to claude jobs.
@@ -219,11 +225,11 @@ job's `PATH`, and `run`/`doctor` report a missing `claude` binary.
 `pi-tick add <id> --agent agy --prompt "..." [--model <id>] ...` runs
 
 ```sh
-agy --print=<prompt> --output-format stream-json --disable-slash-commands \
-  --mode accept-edits [--model <id>]
+agy --input-format stream-json --output-format stream-json \
+  --disable-slash-commands --mode accept-edits [--model <id>] -p=
 ```
 
-in the job's `cwd`, stdin closed. `agy` is looked up on `PATH` at run time
+in the job's `cwd`, with the prompt on stdin as one stream-json user event. `agy` is looked up on `PATH` at run time
 like `claude`; `enable` bakes its directory into the scheduled job's `PATH`,
 and `run`/`doctor` report a missing `agy` binary (`missing-agent`).
 
@@ -232,12 +238,11 @@ and `run`/`doctor` report a missing `agy` binary (`missing-agent`).
   model runs shell commands, fetches URLs and writes files anywhere your user
   can, without asking — the same trust level as a `pi` job. Only schedule
   prompts you would run unattended in that `cwd`.
-- **Prompt in argv.** agy reads the prompt only from its command line, so it
-  is visible in `ps` to other local users while the run lasts; do not put
-  secrets in it. It is passed as one `--print=<prompt>` argument, so a prompt
-  starting with `-`, `@` or `/` is plain text. The OS limits argv size: `add`
-  caps prompts at 16 KiB, but a large `{{when.stdout}}` substitution can still
-  exceed the limit; the run then fails as `spawn_error` (`E2BIG`).
+- **Prompt on stdin.** The prompt is written to agy's stdin, so it does not
+  appear in `ps` and has no argv size limit (a large `{{when.stdout}}`
+  substitution no longer fails as `spawn_error`). A prompt starting with `-`,
+  `@` or `/` is plain text. Before 0.6.0 the prompt was passed in argv as
+  `--print=<prompt>`.
 - **Conversations.** Every agy run saves a conversation. After the run
   (success, failure or kill) pi-tick deletes it with
   `agy conversations clean --yes <conversation id>` (10 s limit). A failed
@@ -245,10 +250,11 @@ and `run`/`doctor` report a missing `agy` binary (`missing-agent`).
   and at the end of the transcript. agy's own cwd → last-conversation cache
   (`~/.gemini/antigravity-cli/cache/last_conversations.json`) is not touched.
 - **Outcome.** The stream's final `result` event decides: its `response` is
-  the run summary; a status other than `SUCCESS` fails the run with its error
-  (`model_error`, e.g. an unknown `--model`), as does a stream with no
-  `result` event. Tokens are the result's usage (cache reads count as input,
-  thinking as output). agy reports no cost, so agy runs have no `costUsd`.
+  the run summary; a status other than `SUCCESS`, or an error reported with
+  it, fails the run with that error (`model_error`, e.g. an unknown
+  `--model`), as does a stream with no `result` event. Tokens are summed over
+  the run's finished response steps (cache reads count as input). agy reports
+  no cost, so agy runs have no `costUsd`.
 - **Model.** `--model` is passed through (see `agy models`); without it agy
   uses its own default. `config set default-model` is pi's and does not apply.
 - **No retries.** As for claude, only an agy that never started is retried.
@@ -839,10 +845,12 @@ One JSON object per line, append-only:
 
   `job.lastRun` carries `branch` too.
 - A pi run counts as failed (`model_error`) when pi exits 0 but the last
-  assistant message stopped with `error`, `aborted` or `toolUse`. With pi
-  1.1+, a reply cut off at the model's output token limit makes `pi` exit 1,
-  so the run is recorded as failed with pi's warning as the error.
-- `tokens` — `{ input, output }` from the final `message_end` event. Anthropic-style cache fields (`cacheRead`, `cacheWrite`) are dropped from the record; the raw JSONL transcript preserves them.
+  assistant message stopped with `error`, `aborted` or `toolUse`, when the
+  last stopped with `length` (error `response truncated: output token limit
+  reached`), or when pi printed no `agent_end` (`pi ended without agent_end`).
+  With pi 1.1+, a reply cut off at the output token limit also makes `pi`
+  exit 1, so the run is recorded as failed with pi's warning as the error.
+- `tokens` — `{ input, output }` summed over every assistant `message_end` of the run; input includes the cache fields (`cacheRead`, `cacheWrite`). When pi reports a cost, the summed `cost.total` is recorded as `costUsd`. Before 0.6.0 this was the last message's usage without the cache fields.
 - `transcriptPath` / `transcriptBytes` — pointer to the full event stream
   in `runs/<jobId>/`. Survives even if the transcript file is later pruned.
 - `finalTextPreview` — the last assistant `message_end` text, truncated to
@@ -928,7 +936,7 @@ Tests use Node's built-in `node:test` runner and run against pi 1.6
 The launchctl and `pi` calls are stubbed via PATH overrides; the test
 suite does not touch the user's real data dir or LaunchAgents.
 
-The current suite has **533 tests** across the CLI, catalog, extension,
+The current suite has **666 tests** across the CLI, catalog, extension,
 backends, runner, and transcript behavior (the macOS-only launchd smoke test
 is run separately via `npm run test:macos`).
 
