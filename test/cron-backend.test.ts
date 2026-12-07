@@ -48,7 +48,7 @@ function seedStableCli(env: TestEnv) {
 
 // ─── Pure helper: buildCronLine ────────────────────────────────────────
 
-import { cronBackend, buildCronLine, parseCronPaths } from "../extensions/tick/bin/backends/cron.mjs";
+import { cronBackend, buildCronLine, parseCronPaths, envFilePath } from "../extensions/tick/bin/backends/cron.mjs";
 
 const FAKE_LOGS = "/tmp/fake-logs";
 const FAKE_NODE = "/usr/bin/node";
@@ -621,7 +621,7 @@ import { cmdAdd } from "../extensions/tick/bin/commands/add.mjs";
 import { cmdEnable } from "../extensions/tick/bin/commands/enable.mjs";
 import { cmdDisable } from "../extensions/tick/bin/commands/disable.mjs";
 import { cmdDelete } from "../extensions/tick/bin/commands/delete.mjs";
-import { loadCatalog, saveCatalog } from "../extensions/tick/bin/catalog.mjs";
+import { loadCatalog, saveCatalog, findJob } from "../extensions/tick/bin/catalog.mjs";
 
 test("cmdAdd + cmdEnable on cron backend registers an entry and sets enabled=true", async () => {
   await withTempDir(async (dir) => {
@@ -931,17 +931,24 @@ test("cron register/unregister are serialized: concurrent registers keep every e
   });
 });
 
-test("cron: PI_TICK_* env vars are prefixed on the line (quoted, % escaped) and parseCronPaths skips them", () => {
-  const { line } = buildCronLine(DAILY_JOB("envjob") as any, {
-    nodePath: FAKE_NODE,
-    cliPath: FAKE_CLI,
-    logsDir: FAKE_LOGS,
-    envVars: { PI_TICK_DATA_DIR: "/data/it's 50%", PI_TICK_LOG_MAX_BYTES: "1234", PI_TICK_EMPTY: "", PI_TICK_NL: "a\nb" },
-  });
-  assert.ok(line!.includes(`PI_TICK_DATA_DIR='/data/it'\\''s 50\\%' PI_TICK_LOG_MAX_BYTES='1234' '${FAKE_NODE}' '${FAKE_CLI}' run 'envjob'`), line);
-  assert.ok(!line!.includes("PI_TICK_EMPTY") && !line!.includes("PI_TICK_NL"));
+test("cron: PI_TICK_* env vars and PATH go to a sourced env file that sh reads back verbatim", () => {
+  const envVars = { PI_TICK_DATA_DIR: "/data/it's 50%", PI_TICK_LOG_MAX_BYTES: "1234", PI_TICK_EMPTY: "", PI_TICK_NL: "a\nb" };
+  const envPath = "/home/u/.cargo/bin:/usr/bin";
+  const { line, envText } = buildCronLine(DAILY_JOB("envjob") as any, { nodePath: FAKE_NODE, cliPath: FAKE_CLI, logsDir: FAKE_LOGS, envVars, envPath });
+  assert.ok(line!.includes(`. '${envFilePath("envjob")}' && '${FAKE_NODE}' '${FAKE_CLI}' run 'envjob'`), line);
+  assert.ok(!line!.includes("PI_TICK_DATA_DIR") && !line!.includes("PATH="), line);
   assert.equal(line!.match(/(?<!\\)%/g), null);
   assert.deepEqual(parseCronPaths(line!), { nodePath: FAKE_NODE, cliPath: FAKE_CLI, cwd: null });
+  assert.ok(!envText.includes("PI_TICK_EMPTY"));
+  const r = spawnSync("/bin/sh", ["-c", `${envText}printf '%s|%s|%s|%s' "$PI_TICK_DATA_DIR" "$PI_TICK_LOG_MAX_BYTES" "$PI_TICK_NL" "$PATH"`], { encoding: "utf8" });
+  assert.equal(r.stdout, `/data/it's 50%|1234|a\nb|${envPath}`);
+});
+
+test("cron: a long PATH does not lengthen the crontab line (Debian cron refuses lines over 1000 chars)", () => {
+  const envPath = Array.from({ length: 80 }, (_, i) => `/home/u/.tools/some-version-manager/v${i}/bin`).join(":");
+  const { line } = buildCronLine(DAILY_JOB("longpath") as any, { nodePath: FAKE_NODE, cliPath: FAKE_CLI, logsDir: FAKE_LOGS, envPath });
+  assert.ok(envPath.length > 2000);
+  assert.ok(line!.length < 400, `${line!.length}: ${line}`);
 });
 
 test("enable on cron bakes the PI_TICK_* overrides into the crontab line", async () => {
@@ -958,14 +965,23 @@ test("enable on cron bakes the PI_TICK_* overrides into the crontab line", async
         await cmdAdd(["envc", "--prompt", "true", "--agent", "command", "--cwd", "/tmp", "--kind", "daily", "--time", "09:00", "--enabled"], { stdout: sink, stderr: sink });
       });
       const line = readFileSync(file, "utf8").split("\n").find((l) => l.includes("run 'envc'"))!;
-      assert.ok(line.includes("PI_TICK_LOG_RETENTION_DAYS='9'"), line);
-      assert.ok(line.includes(`PI_TICK_DATA_DIR='${data}'`), line);
-      assert.ok(line.includes("PI_TICK_BACKEND='cron'"), line);
+      assert.ok(line.includes(`. '${join(data, "cron-env", "envc.sh")}' && `), line);
+      const envText = readFileSync(join(data, "cron-env", "envc.sh"), "utf8");
+      assert.ok(envText.includes("export PI_TICK_LOG_RETENTION_DAYS='9'\n"), envText);
+      assert.ok(envText.includes(`export PI_TICK_DATA_DIR='${data}'\n`), envText);
+      assert.ok(envText.includes("export PI_TICK_BACKEND='cron'\n"), envText);
       assert.equal(cronBackend.status.length, 1);
-      await withEnv({ ...env, ...BACKEND_ENV }, () => {
+      await withEnv({ ...env, ...BACKEND_ENV }, async () => {
         const st = cronBackend.status("envc");
         assert.equal(st.registered, true);
         assert.equal(st.paths.cliPath, join(data, "pi-tick.mjs"));
+        assert.match(st.paths.envPath, /\/usr\/bin/);
+        assert.equal(st.fingerprint, findJob(loadCatalog(), "envc").registration.fingerprint, "status matches what register stored");
+        // An edited env file is drift; unregister removes the file.
+        writeFileSync(join(data, "cron-env", "envc.sh"), `${envText}export X='1'\n`);
+        assert.notEqual(cronBackend.status("envc").fingerprint, st.fingerprint);
+        assert.ok((await cronBackend.unregister("envc")).ok);
+        assert.equal(existsSync(join(data, "cron-env", "envc.sh")), false);
       });
     } finally {
       teardownEnv(env);
@@ -974,15 +990,6 @@ test("enable on cron bakes the PI_TICK_* overrides into the crontab line", async
 });
 
 // ─── PATH baking, BusyBox empty crontab, backslash before `%` (#92) ─────
-
-test("cron: opts.envPath is baked as a quoted PATH= prefix", () => {
-  const { line } = buildCronLine(DAILY_JOB("p1") as any, {
-    nodePath: FAKE_NODE, cliPath: FAKE_CLI, logsDir: FAKE_LOGS,
-    envPath: "/home/u/.cargo/bin:/usr/bin",
-  });
-  assert.ok(line!.includes(`PATH='/home/u/.cargo/bin:/usr/bin' '${FAKE_NODE}' '${FAKE_CLI}' run 'p1'`), line);
-  assert.deepEqual(parseCronPaths(line!), { nodePath: FAKE_NODE, cliPath: FAKE_CLI, cwd: null });
-});
 
 test("cron: a newline in nodePath, cliPath or logsDir is refused", () => {
   for (const bad of [{ nodePath: "/a\nb" }, { cliPath: "/a\nb" }, { logsDir: "/a\nb" }]) {

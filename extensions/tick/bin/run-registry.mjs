@@ -109,14 +109,16 @@ export function isGroupAlive(pgid) {
 }
 
 // Process start time as `ps` prints it (second resolution), or null when the
-// process does not exist or `ps` is unavailable.
-export function processStart(pid) {
+// process does not exist or `ps` is unavailable. `ps` prints local time, so TZ
+// is pinned: a reader with another TZ than the runner would otherwise see a
+// different string and reap a live run. `localTime` is only for records from
+// pi-tick <= 0.5.0, which stored the caller's local time.
+export function processStart(pid, { localTime = false } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   try {
-    const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-      encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
-    });
+    const env = { ...process.env, LC_ALL: "C" };
+    if (!localTime) env.TZ = "UTC";
+    const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env });
     if (r.status !== 0 || !r.stdout) return null;
     const t = r.stdout.trim().replace(/\s+/g, " ");
     return t || null;
@@ -129,9 +131,14 @@ export function processStart(pid) {
 // An unverifiable start (ps failed) is trusted: pid liveness alone, as before.
 function pidMatches(pid, start) {
   if (!isPidAlive(pid)) return false;
-  if (!start) return true;
+  return !start || startMatches(pid, start);
+}
+
+// Recorded start time equals the process's current one (or `ps` failed).
+function startMatches(pid, start) {
   const now = processStart(pid);
-  return now === null || now === start;
+  if (now === null || now === start) return true;
+  return processStart(pid, { localTime: true }) === start;
 }
 
 // Child state for a record: stale (pid recycled), or alive via the leader or
@@ -141,10 +148,7 @@ function childState(rec) {
   const pid = rec.childPid;
   if (!Number.isInteger(pid) || pid <= 0) return { alive: false, stale: false };
   if (isPidAlive(pid)) {
-    if (rec.childStart) {
-      const now = processStart(pid);
-      if (now !== null && now !== rec.childStart) return { alive: false, stale: true };
-    }
+    if (rec.childStart && !startMatches(pid, rec.childStart)) return { alive: false, stale: true };
     return { alive: true, stale: false };
   }
   return { alive: isGroupAlive(pid), stale: false };

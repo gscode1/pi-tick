@@ -266,6 +266,14 @@ test("doctor: a claude job whose binary is not on PATH is reported", () => {
       const p = diagnoseJob(job, { backend, running: false }).problems.find((x: any) => x.code === "missing-agent");
       assert.match(p.message, /^claude not found on PATH; install Claude Code/);
     }
+    // The scheduled run's PATH (baked into the entry) decides, not this shell's.
+    const baked = (envPath: string) => ({ ...backend, status: () => ({ ...backend.status(), paths: { ...backend.status().paths, envPath } }) });
+    assert.ok(!diagnoseJob(job, { backend: baked(`${stubDir}:/usr/bin:/bin`), running: false }).problems.some((p: any) => p.code === "missing-agent"));
+    process.env.PATH = `${stubDir}:/usr/bin:/bin`;
+    if (resolveAgentBinary("claude", "/usr/bin:/bin") === null) {
+      assert.ok(diagnoseJob(job, { backend: baked("/usr/bin:/bin"), running: false }).problems.some((p: any) => p.code === "missing-agent"),
+        "on this shell's PATH only: the scheduled run will not find it");
+    }
   } finally {
     process.env.PATH = savedPath;
   }

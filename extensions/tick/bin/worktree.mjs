@@ -13,7 +13,7 @@
 //
 // CLI-only (`pi-tick add --isolate`): the tick_create tool has no field for it.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, rmdirSync, readdirSync, statSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, rmdirSync, readdirSync, statSync, lstatSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { join, dirname, basename, resolve } from "node:path";
 import { dataDir } from "./paths.mjs";
 
@@ -178,11 +178,12 @@ export async function createWorktree(job, { runId, root }) {
   return { ok: true, dir, cwd, baseSha };
 }
 
-// Untracked, non-ignored paths (directories collapsed) that exist right now:
-// what the setup step produced (node_modules, a copied .env). They are kept
-// out of the run's commit.
+// Untracked, non-ignored files that exist right now: what the setup step
+// produced (node_modules, a copied .env). They are kept out of the run's
+// commit. Files, not collapsed directories: the agent's own new files inside a
+// directory setup created are its work.
 export async function snapshotUntracked(dir) {
-  const r = await gitAsync(["ls-files", "--others", "--exclude-standard", "--directory", "-z"], { cwd: dir });
+  const r = await gitAsync(["ls-files", "--others", "--exclude-standard", "-z"], { cwd: dir });
   return r.ok ? r.stdout.split("\0").filter(Boolean) : [];
 }
 
@@ -218,21 +219,16 @@ export async function finalizeWorktree(job, { dir, baseSha, runId, reason, exclu
       }
       return r;
     };
-    const addArgs = ["add", "-A"];
-    let input;
-    if (excludes.length > 0) {
-      // The agent may have staged setup-created files itself (git add -A):
-      // unstage them first, then keep them out of our own add.
-      const un = await indexGit(
-        ["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
-        excludes.map((p) => `:(literal)${p}`).join("\0") + "\0",
-      );
-      if (!un.ok) return (fail("git reset failed", un), result);
-      addArgs.push("--pathspec-from-file=-", "--pathspec-file-nul");
-      input = [".", ...excludes.map((p) => `:(exclude,literal)${p}`)].join("\0") + "\0";
-    }
-    const add = await indexGit(addArgs, input);
+    const add = await indexGit(["add", "-A"]);
     if (!add.ok) return (fail("git add failed", add), result);
+    if (excludes.length > 0) {
+      // Unstage setup-created files (also when the agent staged them itself).
+      // They are untracked at the base, so dropping their index entries leaves
+      // them untracked. update-index reads paths one by one: a long list (a
+      // non-ignored node_modules) costs no pathspec matching.
+      const un = await indexGit(["update-index", "--force-remove", "-z", "--stdin"], excludes.join("\0") + "\0");
+      if (!un.ok) return (fail("git update-index failed", un), result);
+    }
 
     const staged = await gitAsync(["diff", "--cached", "--quiet"], { cwd: dir });
     if (staged.status !== 0 && staged.status !== 1) return (fail("git diff --cached failed", staged), result);
@@ -265,11 +261,15 @@ export async function finalizeWorktree(job, { dir, baseSha, runId, reason, exclu
 
 // The repository's `<common-dir>/worktrees/<id>` admin directory a worktree's
 // `.git` file points at, or null. Read before the worktree directory is gone.
+// The agent can rewrite `.git`, so the admin dir must point back at this
+// worktree (its `gitdir` file, written by git) before it is ever deleted.
 function adminDirOf(dir) {
   try {
     const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(dir, ".git"), "utf8"));
     const admin = m ? resolve(dir, m[1].trim()) : null;
-    return admin && basename(dirname(admin)) === "worktrees" ? admin : null;
+    if (!admin || basename(dirname(admin)) !== "worktrees") return null;
+    const back = resolve(admin, readFileSync(join(admin, "gitdir"), "utf8").trim());
+    return realpathSync(back) === realpathSync(join(dir, ".git")) ? admin : null;
   } catch {
     return null;
   }

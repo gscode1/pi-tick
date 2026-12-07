@@ -148,9 +148,9 @@ export function diagnoseJob(job, { backend = activeBackend(), now = new Date(), 
   const adapter = agentAdapter(job.agent);
   if (adapter.pinPath && job.piPath && !existsSync(job.piPath)) {
     problems.push(problem("missing-pi", `${adapter.binaryName} not found: ${job.piPath}`, { fixable: true }));
-  } else if (!adapter.pinPath && adapter.binaryName && !adapter.resolve(job)) {
-    // Resolved from PATH at run time (the scheduled run's PATH: see
-    // bin-resolve.mjs augmentedPath); re-enabling cannot install it.
+  } else if (!adapter.pinPath && adapter.binaryName && !adapter.resolve(job, st?.paths?.envPath ?? undefined)) {
+    // Resolved from PATH at run time: the one baked into the scheduler entry,
+    // not this shell's (see bin-resolve.mjs); re-enabling cannot install it.
     problems.push(problem("missing-agent", `${adapter.binaryName} not found on PATH; ${adapter.binaryHint}`));
   }
   const cwd = st?.paths?.cwd ?? job.cwd;

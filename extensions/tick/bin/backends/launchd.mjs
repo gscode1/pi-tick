@@ -171,14 +171,16 @@ function xmlUnescape(s) {
   return s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 }
 
-// Paths baked into a rendered plist: node, CLI, and WorkingDirectory.
+// Paths baked into a rendered plist: node, CLI, WorkingDirectory and PATH.
 export function parsePlistPaths(plist) {
   const args = plist.match(/<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>\s*<string>([^<]*)<\/string>/);
   const cwd = plist.match(/<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/);
+  const path = plist.match(/<key>PATH<\/key>\s*<string>([^<]*)<\/string>/);
   return {
     nodePath: args ? xmlUnescape(args[1]) : null,
     cliPath: args ? xmlUnescape(args[2]) : null,
     cwd: cwd ? xmlUnescape(cwd[1]) : null,
+    envPath: path ? xmlUnescape(path[1]) : null,
   };
 }
 

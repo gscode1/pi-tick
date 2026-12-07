@@ -17,7 +17,8 @@
 //                   its error (a command job reports failures on stdout).
 //
 // Adapter methods:
-//   resolve(job)    absolute path of the executable, or null.
+//   resolve(job, pathEnv?)  absolute path of the executable, or null; PATH
+//                   adapters search `pathEnv` (default: this process's PATH).
 //   env(env)        the environment the child runs with: returns a new object
 //                   (identity for pi/command; others strip nesting variables).
 //   plan(job, { defaultModel, whenStdout })
@@ -103,7 +104,7 @@ const adapters = {
     pinPath: false,
     supportsModel: true,
     errorFallbackFromFinalText: false,
-    resolve: () => resolveAgentBinary("claude"),
+    resolve: (_job, pathEnv) => resolveAgentBinary("claude", pathEnv),
     env: claude.env,
     plan: claude.plan,
     classify: claude.classify,
@@ -119,7 +120,7 @@ const adapters = {
     pinPath: false,
     supportsModel: true,
     errorFallbackFromFinalText: false,
-    resolve: () => resolveAgentBinary("agy"),
+    resolve: (_job, pathEnv) => resolveAgentBinary("agy", pathEnv),
     env: agy.env,
     plan: agy.plan,
     classify: agy.classify,

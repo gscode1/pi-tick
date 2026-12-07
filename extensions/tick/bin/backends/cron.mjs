@@ -23,6 +23,8 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
@@ -58,7 +60,15 @@ function intervalError(fields) {
   return null;
 }
 
-// Build a single cron line for a job. Returns { line, warning? }.
+// The env (PATH, PI_TICK_* overrides) of a job's runs lives in a file the
+// crontab line sources: inline, a long PATH pushes the line past Debian cron's
+// 1000-character limit and `crontab -` refuses the whole crontab.
+export function envFilePath(jobId) {
+  return join(dataDir(), "cron-env", `${jobId}.sh`);
+}
+
+// Build a single cron line for a job. Returns { line, envText } or { error }.
+// `envText` is the content of envFilePath(job.id), or "" when the line has none.
 export function buildCronLine(job, opts) {
   const s = job.schedule;
   // Accept either a string path or a function returning one; fall back to
@@ -105,21 +115,51 @@ export function buildCronLine(job, opts) {
   // We intentionally invoke pi-tick.mjs via the node binary: cron
   // has no shebang-resolution guarantee.
   // StandardOutPath equivalent: append stdout+stderr to per-job log.
-  // PI_TICK_* overrides set at enable time (see enable.mjs) are baked in as a
-  // `VAR='value'` prefix, since cron's env has none of them. A value holding a
-  // newline cannot live on a single crontab line, so it is dropped.
-  // PATH (opts.envPath) is baked like launchd does: cron's own PATH is
-  // /usr/bin:/bin, so tools from version managers would be missing.
-  const envPrefix = Object.entries({ ...opts.envVars, ...(opts.envPath ? { PATH: opts.envPath } : {}) })
-    .filter(([, v]) => v !== undefined && v !== "" && !/[\r\n\0]/.test(String(v)))
-    .map(([k, v]) => `${k}=${quote(v)} `)
+  // PI_TICK_* overrides set at enable time (see enable.mjs) go into the env
+  // file, since cron's env has none of them. So does PATH (opts.envPath), baked
+  // like launchd does: cron's own PATH is /usr/bin:/bin, so tools from version
+  // managers would be missing.
+  const envText = Object.entries({ ...opts.envVars, ...(opts.envPath ? { PATH: opts.envPath } : {}) })
+    .filter(([, v]) => v !== undefined && v !== "" && !/\0/.test(String(v)))
+    .map(([k, v]) => `export ${k}=${shQuote(v)}\n`)
     .join("");
-  // Unlike env values (dropped above), a path cannot be dropped, so refuse.
+  const envPrefix = envText ? `. ${quote(envFilePath(job.id))} && ` : "";
+  // The env file can hold a newline; a path on the crontab line cannot, so refuse.
   const badPath = [opts.nodePath, opts.cliPath, logsPath, job.id].find((p) => /[\r\n\0]/.test(String(p)));
   if (badPath !== undefined) return { error: `path contains a newline, which a crontab line cannot hold: ${JSON.stringify(badPath)}` };
   const cmd = `${envPrefix}${quote(opts.nodePath)} ${quote(opts.cliPath)} run ${quote(job.id)} >> ${quote(outLog)} 2>> ${quote(errLog)}`;
   const line = `${schedule} ${cmd}`;
-  return { line };
+  return { line, envText };
+}
+
+function shQuote(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+// What register stores and status compares: the line and the env it sources.
+function entryFingerprint(line, envText) {
+  return fingerprint(envText ? `${line}\n${envText}` : line);
+}
+
+// The env file a crontab line sources, or "" (none, or missing).
+function readEnvText(jobId, line) {
+  if (!line.includes(quote(envFilePath(jobId)))) return "";
+  try { return readFileSync(envFilePath(jobId), "utf8"); } catch { return ""; }
+}
+
+// The PATH an env file sets, or null.
+function envPathOf(envText) {
+  const m = envText.match(/^export PATH='((?:[^']|'\\'')*)'$/m);
+  return m ? m[1].replace(/'\\''/g, "'") : null;
+}
+
+function writeEnvFile(jobId, envText) {
+  const p = envFilePath(jobId);
+  if (!envText) { rmSync(p, { force: true }); return; }
+  mkdirSync(join(dataDir(), "cron-env"), { recursive: true, mode: 0o700 });
+  const tmp = `${p}.${process.pid}.tmp`;
+  writeFileSync(tmp, envText, { mode: 0o600 });
+  renameSync(tmp, p);
 }
 
 function quote(s) {
@@ -257,9 +297,10 @@ export const cronBackend = {
       // because mkdirSync(undefined, ...) is a TypeError).
       const logsPath = typeof opts.logsDir === "function" ? opts.logsDir() : (opts.logsDir || defaultLogsDir());
       mkdirSync(logsPath, { recursive: true, mode: 0o700 });
+      writeEnvFile(job.id, built.envText);
       const w = await writeCrontab(updated);
       if (!w.ok) return { ok: false, error: w.error };
-      return { ok: true, referencePath: `crontab (entry: ${built.line.slice(0, 60)}...)`, fingerprint: fingerprint(built.line) };
+      return { ok: true, referencePath: `crontab (entry: ${built.line.slice(0, 60)}...)`, fingerprint: entryFingerprint(built.line, built.envText) };
     });
   },
   // Read-only, and synchronous (unlike the rest of the port) so `list` can
@@ -273,20 +314,28 @@ export const cronBackend = {
       return { registered: false, loaded: null, fingerprint: null, paths: null };
     }
     const line = lines[i + 1];
-    return { registered: true, loaded: true, fingerprint: fingerprint(line), paths: parseCronPaths(line) };
+    const envText = readEnvText(jobId, line);
+    return {
+      registered: true, loaded: true, fingerprint: entryFingerprint(line, envText),
+      paths: { ...parseCronPaths(line), envPath: envPathOf(envText) },
+    };
   },
   unregister: async (jobId) => withCrontabLock(async () => {
     const current = readCrontab();
     if (current === null) return { ok: false, error: "failed to read crontab" };
     const { ours, theirs } = extractEntries(current, jobId);
     // Nothing of ours to remove: leave the user's crontab untouched.
-    if (ours === null) return { ok: true, referencePath: "crontab (no entry to remove)" };
+    if (ours === null) {
+      rmSync(envFilePath(jobId), { force: true });
+      return { ok: true, referencePath: "crontab (no entry to remove)" };
+    }
     // theirs already has the trailing empty line popped; join with "\n".
     // If everything else is empty, write a single trailing newline so
     // crontab doesn't choke on a totally empty file.
     const finalContent = theirs.length === 0 ? "\n" : theirs.join("\n") + "\n";
     const w = await writeCrontab(finalContent);
     if (!w.ok) return { ok: false, error: w.error };
+    rmSync(envFilePath(jobId), { force: true });
     return { ok: true, referencePath: "crontab (entry removed)" };
   }),
   unregisterAndDelete: async (jobId) => {
