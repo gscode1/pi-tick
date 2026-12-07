@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- cron: the baked `PATH` and `PI_TICK_*` overrides moved from the crontab line into `<data>/cron-env/<id>.sh`, which the line sources. With a long `PATH` the line exceeded Debian cron's 1000-character limit and `enable` failed with "command too long". Re-enable cron jobs to pick this up.
+- `list`/`kill` and the overlap check no longer mistake a live run for a dead one when they run with another `TZ` than the runner (process start times are now compared in UTC); a false `orphaned` record was logged and a second run could start.
+- `--isolate worktree` with `--setup`: files the agent creates inside a directory that setup created are now committed (they were dropped along with setup's own files).
+- `doctor` (and `list`) look for a claude or agy binary on the `PATH` baked into the scheduler entry, not this shell's, so a binary the scheduled run cannot find is reported as `missing-agent`.
+- Worktree cleanup no longer trusts a `.git` file the agent rewrote: it deletes a worktree's admin dir only when that dir points back at the worktree (it could delete any directory under a parent named `worktrees`).
+
 ## [0.5.0] - 2026-12-03
 
 ### Added
