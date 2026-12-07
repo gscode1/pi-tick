@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, statSync, readdirSync, unlinkSync, renameSync, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { killTree } from "@gscode1/agent-adapters/proc";
 
 import {
   appendJsonl, ensureFileMode, safeTimestamp,
@@ -202,11 +203,19 @@ function createRunControls(child, { timeoutMs, idleTimeoutMs, killGraceMs }) {
     if (killed || exited) return;
     killed = true;
     killReason = reason;
-    // Arm the escalation timer BEFORE signalling: a child that closes
-    // synchronously inside the signal call runs clearAll(), which must see
-    // (and clear) this timer or it fires later and re-signals a dead child.
-    escalationTimer = setTimeout(() => signalChildTree("SIGKILL"), clampDelay(killGraceMs));
-    signalChildTree("SIGTERM");
+    if (Number.isInteger(child.pid)) {
+      // The package's killTree: SIGTERM to every process group in the
+      // child's tree (claude runs each Bash command in a group of its own),
+      // SIGKILL to the ones still alive after the grace, also once the
+      // child itself has exited.
+      killTree(child.pid, clampDelay(killGraceMs)).catch(() => { /* best effort */ });
+    } else {
+      // Arm the escalation timer BEFORE signalling: a child that closes
+      // synchronously inside the signal call runs clearAll(), which must see
+      // (and clear) this timer or it fires later and re-signals a dead child.
+      escalationTimer = setTimeout(() => signalChildTree("SIGKILL"), clampDelay(killGraceMs));
+    }
+    try { child.kill("SIGTERM"); } catch { /* already dead */ }
   };
 
   const clearIdleTimer = () => {
