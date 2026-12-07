@@ -144,6 +144,15 @@ test("isolate: setup-created files the agent staged itself stay out of the commi
   assert.equal(git(repo, "show", `${res.branch}:a.txt`), "one\ntwo");
 });
 
+test("isolate: the agent's new files inside a directory setup created are committed; setup's own are not", async () => {
+  const { repo, options } = setup();
+  const job = await add(repo, "setupdir", `echo f > gen/feature.js; echo b > b.txt`, { setup: `mkdir gen; echo s > gen/setup.js` });
+  const res: any = await runJob(job, "manual", options);
+  assert.equal(res.exitCode, 0);
+  const files = git(repo, "ls-tree", "-r", "--name-only", res.branch).split("\n");
+  assert.deepEqual(files.filter((f) => f.startsWith("gen/") || f === "b.txt"), ["b.txt", "gen/feature.js"]);
+});
+
 test("isolate: no changes means no branch (but the record still says what was isolated)", async () => {
   const { dir, repo, options } = setup();
   const job = await add(repo, "idle", `true`);
