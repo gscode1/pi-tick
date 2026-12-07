@@ -106,6 +106,7 @@ async function finalTextRun(id: string, prompt: string, text: string) {
   const child = mockChild();
   const p = runner.runJob(job(id, { prompt }), "manual", opts({ spawnFn: () => child }));
   child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }) + "\n"));
+  child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "agent_end" }) + "\n"));
   child.emit("close", 0, null);
   return p;
 }
@@ -129,7 +130,7 @@ test("taskflow prompt: a real failure report fails the run; prose mentioning 'ta
 
 // ── 3. /tf argument parsing ──
 function tfArgs(prompt: string) {
-  const msg = buildRunArgs({ prompt }, {}).args.at(-1)!;
+  const msg = buildRunArgs({ prompt }, {}).prompt;
   return JSON.parse(msg.match(/with (\{.*\})\. Do not/s)![1]).args;
 }
 
@@ -142,7 +143,7 @@ test("/tf args: quoted values keep their spaces; bare values and '=' in values s
 
 test("/tf prompt spanning multiple lines is still a taskflow prompt (not RPC mode)", () => {
   const plan = buildRunArgs({ prompt: '/tf:x a=1\nb="two\nlines"\nc=3' }, {});
-  assert.equal(plan.stdin, "ignore");
+  assert.equal(plan.stdin, "prompt");
   assert.ok(plan.args.includes("--tools"));
   assert.deepEqual(tfArgs('/tf:x a=1\nb="two\nlines"\nc=3'), { a: "1", b: "two\nlines", c: "3" });
   assert.equal(buildRunArgs({ prompt: "/compact\nnow" }, {}).stdin, "rpc");
@@ -180,6 +181,7 @@ test("runner: SIGTERM after the child already exited does not signal it or relab
     const child = mockChild();
     const p = runner.runJob(job("late-term"), "manual", opts({ spawnFn: () => child, drainMs: 300 }));
     await sleep(10);
+    child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "agent_end" }) + "\n"));
     child.emit("exit", 0, null); // child reaped; pipes still draining
     (process as any).emit("SIGTERM");
     child.emit("close", 0, null);

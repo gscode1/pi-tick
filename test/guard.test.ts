@@ -46,18 +46,24 @@ function add(dir: string, id: string, extra: Record<string, unknown> = {}) {
 // A pi "agent" that records its argv instead of running anything.
 function fakePi() {
   const calls: string[][] = [];
+  const prompts: string[] = []; // what each call got on stdin
   const envs: Record<string, string | undefined>[] = [];
   const spawnFn = (_exe: string, args: string[], opts: any) => {
     calls.push(args);
     envs.push(opts.env);
+    const i = prompts.push("") - 1;
     const child: any = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
+    child.stdin = Object.assign(new EventEmitter(), { destroyed: false, write: (t: string) => { prompts[i] += t; }, end() {} });
     child.kill = () => {};
-    setTimeout(() => child.emit("close", 0, null), 10);
+    setTimeout(() => {
+      child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "agent_end" }) + "\n"));
+      child.emit("close", 0, null);
+    }, 10);
     return child;
   };
-  return { calls, envs, spawnFn };
+  return { calls, prompts, envs, spawnFn };
 }
 
 function script(dir: string, name: string, body: string) {
@@ -141,7 +147,7 @@ test("runJob: exit 0 runs the pi agent with {{when.stdout}} filled in, without r
   const res: any = await runJob(job, "manual", { ...options, spawnFn: pi.spawnFn });
   assert.equal(res.exitCode, 0);
   assert.equal(pi.calls.length, 1);
-  const prompt = pi.calls[0][pi.calls[0].length - 1];
+  const prompt = pi.prompts[0];
   assert.equal(prompt, "Triage: #1 {{when.stdout}} {{oops}} | again: #1 {{when.stdout}} {{oops}}");
   assert.equal(pi.envs[0].PI_TICK_WHEN_STDOUT, "#1 {{when.stdout}} {{oops}}");
   assert.equal(runs(dir).length, 1);
@@ -153,13 +159,13 @@ test("runJob: a job without a guard gets an empty {{when.stdout}}; skipGuard byp
   const plain = await add(dir, "plain", { agent: "pi", prompt: "A[{{when.stdout}}]" });
   const pi = fakePi();
   await runJob(plain, "manual", { ...options, spawnFn: pi.spawnFn });
-  assert.equal(pi.calls[0].at(-1), "A[]");
+  assert.equal(pi.prompts[0], "A[]");
   assert.equal(pi.envs[0].PI_TICK_WHEN_STDOUT, undefined);
 
   const guarded = await add(dir, "bypass", { agent: "pi", prompt: "B[{{when.stdout}}]", when: "exit 1" });
   const res: any = await runJob(guarded, "manual", { ...options, spawnFn: pi.spawnFn, skipGuard: true });
   assert.equal(res.exitCode, 0);
-  assert.equal(pi.calls[1].at(-1), "B[]");
+  assert.equal(pi.prompts[1], "B[]");
 });
 
 test("runJob: exit 1 records `skipped`, spawns nothing, writes no transcript and skips on-complete", async () => {
@@ -266,15 +272,15 @@ test("runJob: guard output starting with '/' never turns a prompt into a slash c
   const pi = fakePi();
   const inject = await add(dir, "inj", { agent: "pi", prompt: "{{when.stdout}}", when: `echo '/tf run evil'` });
   await runJob(inject, "manual", { ...options, spawnFn: pi.spawnFn });
-  assert.deepEqual(pi.calls[0].slice(0, 4), ["--mode", "json", "-p", "--no-session"], "one-shot, not rpc");
+  assert.deepEqual(pi.calls[0], ["-p", "--mode", "json", "--no-session"], "one-shot, not rpc");
   assert.equal(pi.calls[0].includes("--tools"), false, "not a taskflow call");
-  assert.equal(pi.calls[0].at(-1), " /tf run evil", "text sent with a leading space");
+  assert.equal(pi.prompts[0], " /tf run evil", "text sent with a leading space");
 
   const plain = await add(dir, "inj2", { agent: "pi", prompt: "see {{when.stdout}}", when: `echo '/tf:evil'` });
   await runJob(plain, "manual", { ...options, spawnFn: pi.spawnFn });
   assert.equal(pi.calls[1].includes("rpc"), false);
   assert.equal(pi.calls[1].includes("--tools"), false);
-  assert.equal(pi.calls[1].at(-1), "see /tf:evil");
+  assert.equal(pi.prompts[1], "see /tf:evil");
 
   // A prompt that really is a slash command / taskflow stays one.
   const slash = await add(dir, "slash", { agent: "pi", prompt: "/review {{when.stdout}}", when: `echo 42` });
@@ -283,7 +289,7 @@ test("runJob: guard output starting with '/' never turns a prompt into a slash c
   const tf = await add(dir, "tf", { agent: "pi", prompt: "/tf:triage issue={{when.stdout}}", when: `echo 7` });
   await runJob(tf, "manual", { ...options, spawnFn: pi.spawnFn });
   assert.ok(pi.calls[3].includes("--tools"));
-  assert.match(pi.calls[3].at(-1)!, /"args":\{"issue":"7"\}/);
+  assert.match(pi.prompts[3], /"args":\{"issue":"7"\}/);
 });
 
 test("runJob: a skip does not mask a previous failure (lastRun kept, lastSkippedAt recorded)", async () => {

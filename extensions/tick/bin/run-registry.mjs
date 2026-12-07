@@ -53,6 +53,7 @@
 import { readFileSync, existsSync, unlinkSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { killTree as killProcessTree } from "@gscode1/agent-adapters/proc";
 import { dataDir, runsFile } from "./paths.mjs";
 import { writeAtomic, appendJsonl, ensureFileMode } from "./catalog.mjs";
 
@@ -282,19 +283,6 @@ function writeKillMarker(jobId, ownerId) {
   } catch { /* best effort */ }
 }
 
-// Signal a pid's whole process group (it was spawned with `detached: true`,
-// so its own pid doubles as its process-group id) — this reaches any
-// descendants the child itself spawned, not just the immediate process.
-// Falls back to signaling the lone pid when the group signal fails (no
-// such group, EPERM, or — in tests — a pid that was never a real process).
-function signalProcessTree(pid, sig) {
-  try {
-    process.kill(-pid, sig);
-  } catch {
-    try { process.kill(pid, sig); } catch { /* already dead */ }
-  }
-}
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Find the job's active run and terminate its process tree: SIGTERM to the
@@ -367,28 +355,29 @@ async function killTree(jobId, { graceMs = 5000, pollMs = 100 } = {}) {
     return { ok: true, pid, alreadyDead: true, ...(rec.orphaned && { orphaned: true }) };
   }
 
+  // The package's killTree signals the pid's process group and those of its
+  // descendants; the runner spawns the child detached, so it leads its own.
+  // A pid that does not would make it signal its parent's group instead.
+  if (!isGroupAlive(pid)) {
+    return { ok: false, error: `run for '${jobId}': pid ${pid} does not lead its own process group; not killing it` };
+  }
+
   // Flag the run as user-killed BEFORE signalling: the runner reads the
   // marker when the child exits (the SIGTERM goes to the child, so the runner
   // can't otherwise tell a kill from an ordinary failure). A chain was flagged
   // above; its earlier request time is kept.
   if (!chain) writeKillMarker(jobId, activeOwnerId(rec));
 
-  signalProcessTree(pid, "SIGTERM");
-  const deadline = Date.now() + graceMs;
-  while (Date.now() < deadline) {
-    await sleep(pollMs);
-    if (!treeAlive()) return { ok: true, pid, signal: "SIGTERM", ...(rec.orphaned && { orphaned: true }) };
-  }
-  if (treeAlive()) {
-    signalProcessTree(pid, "SIGKILL");
-    // SIGKILL can't be blocked, but the kernel reaping the process and
-    // liveness reflecting that aren't instantaneous — give it a short,
-    // bounded moment so callers see an accurate "it's dead" result.
-    const killDeadline = Date.now() + Math.min(graceMs, 1000);
-    while (treeAlive() && Date.now() < killDeadline) {
-      await sleep(pollMs);
-    }
-    return { ok: true, pid, signal: "SIGKILL", ...(rec.orphaned && { orphaned: true }) };
-  }
-  return { ok: true, pid, signal: "SIGTERM", ...(rec.orphaned && { orphaned: true }) };
+  // SIGTERM to every group in the tree (claude runs each Bash command in a
+  // group of its own), SIGKILL after `graceMs`; it returns early only when
+  // every group died of SIGTERM.
+  const started = Date.now();
+  await killProcessTree(pid, graceMs);
+  const signal = Date.now() - started < graceMs ? "SIGTERM" : "SIGKILL";
+  // SIGKILL can't be blocked, but the kernel reaping the process and
+  // liveness reflecting that aren't instantaneous — give it a short,
+  // bounded moment so callers see an accurate "it's dead" result.
+  const killDeadline = Date.now() + Math.min(graceMs, 1000);
+  while (treeAlive() && Date.now() < killDeadline) await sleep(pollMs);
+  return { ok: true, pid, signal, ...(rec.orphaned && { orphaned: true }) };
 }

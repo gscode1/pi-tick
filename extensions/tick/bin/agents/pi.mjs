@@ -1,9 +1,11 @@
-// agents/pi.mjs — the pi adapter: argv for a job's pi invocation, the
-// RPC/JSON event lifecycle that tracks its outcome, and the other pi-specific
-// hooks of the adapter interface (see agents/index.mjs). runner.mjs owns
-// process lifetime, timers and storage.
+// agents/pi.mjs — the pi adapter: the package's command for a job's pi
+// invocation, the lifecycle that tracks its outcome, and the other
+// pi-specific hooks of the adapter interface (see agents/index.mjs).
+// runner.mjs owns process lifetime, timers and storage.
+import { agents } from "@gscode1/agent-adapters";
 import { substituteWhenStdout } from "../guard.mjs";
 import { prettyPrintTranscript } from "../transcript-view.mjs";
+import { createFoldLifecycle } from "./fold.mjs";
 
 function taskflowPrompt(prompt) {
   const text = String(prompt).trim();
@@ -39,22 +41,13 @@ export function isTaskflowPrompt(prompt) {
   return taskflowPrompt(prompt) !== null;
 }
 
-// pi's CLI parser has no `--` end-of-options marker: a positional argument
-// starting with `-` is read as an (unknown) option and one starting with `@`
-// as a file to attach (issue #41). A single leading space makes pi take the
-// token as the message; pi passes argv messages through untrimmed, and a
-// leading space is harmless to the model.
-export function protectPromptArg(prompt) {
-  return /^[-@]/.test(prompt) ? ` ${prompt}` : prompt;
-}
-
 // ─── Phase: spawn plan ──────────────────────────────────────────────────
-// Pure: which pi invocation mode a job runs under and the argv that follow
-// from it. Slash-command jobs run via pi's RPC mode (stdin "rpc": the prompt
-// is written as a JSON line and stdin stays open until the turn ends);
-// everything else (including saved taskflows — /tf itself expands to a model
-// turn, and unconstrained scheduled runs often pick the wrong first tool)
-// runs as a one-shot prompt (stdin "ignore").
+// Pure: which pi invocation mode a job runs under, and the package's command
+// for it. Slash-command jobs run via pi's RPC mode (the package's live mode:
+// stdin "rpc", the prompt is a JSON line and stdin stays open until the turn
+// ends); everything else (including saved taskflows — /tf itself expands to a
+// model turn, and unconstrained scheduled runs often pick the wrong first
+// tool) runs as a one-shot prompt on stdin (stdin "prompt").
 //
 // The prompt is the job's with `{{when.stdout}}` filled in (empty without a
 // guard). Which mode the job runs in is decided from the ORIGINAL job.prompt
@@ -62,23 +55,27 @@ export function protectPromptArg(prompt) {
 // into a slash command or a taskflow call; the substituted text only supplies
 // the text that is sent.
 //
-// Returns { args, stdin, prompt, effectiveModel }.
+// Returns { args, stdin, prompt, env, effectiveModel }; `prompt` is what
+// the lifecycle writes to stdin.
 export function plan(job, { defaultModel, whenStdout = "" } = {}) {
   const promptText = substituteWhenStdout(job.prompt, whenStdout ?? "");
   const tfBase = taskflowPrompt(job.prompt);
   const tfPrompt = tfBase && (taskflowPrompt(promptText) ?? tfBase);
   const isSlashCommand = !tfBase && job.prompt.trimStart().startsWith("/");
-  const args = isSlashCommand ? ["--mode", "rpc", "--no-session"] : ["--mode", "json", "-p", "--no-session"];
   const effectiveModel = job.model ?? defaultModel ?? null;
-  if (effectiveModel) args.push("--model", effectiveModel);
-  if (tfPrompt) args.push("--tools", "taskflow");
-  if (!isSlashCommand) {
-    let text = tfPrompt || promptText;
-    // A non-slash prompt must not become one through the inserted text.
-    if (!tfPrompt && text.trimStart().startsWith("/")) text = ` ${text}`;
-    args.push(protectPromptArg(text));
-  }
-  return { args, stdin: isSlashCommand ? "rpc" : "ignore", prompt: promptText, effectiveModel };
+  let prompt = tfPrompt || promptText;
+  // pi only treats text starting with "/" as a command and the mode was chosen
+  // from the left-trimmed prompt, so a command is sent left-trimmed too; a
+  // non-slash prompt must not become one through the inserted text (the
+  // package's protect() covers only a "/" in the very first column).
+  if (isSlashCommand) prompt = prompt.trimStart();
+  else if (!tfPrompt && prompt.trimStart().startsWith("/")) prompt = ` ${prompt}`;
+  const cmd = agents.pi.command({
+    sessionId: "", resume: false, noSession: true, live: isSlashCommand, prompt,
+    ...(effectiveModel ? { model: effectiveModel } : {}),
+    args: tfPrompt ? ["--tools", "taskflow"] : [],
+  });
+  return { args: cmd.args, stdin: isSlashCommand ? "rpc" : "prompt", prompt: cmd.stdin, env: cmd.env, effectiveModel };
 }
 
 // ─── Other adapter hooks ────────────────────────────────────────────────
@@ -87,13 +84,6 @@ export function plan(job, { defaultModel, whenStdout = "" } = {}) {
 // saved-taskflow invocation, whose final text may carry a failure report.
 export function classify(job) {
   return { taskflow: isTaskflowPrompt(job.prompt) };
-}
-
-// The `tokens` of a run record from the last usage object pi reported
-// (`input`/`output`, or `inputTokens`/`outputTokens`).
-export function usage(raw) {
-  if (!raw) return null;
-  return { input: raw.input || raw.inputTokens || 0, output: raw.output || raw.outputTokens || 0 };
 }
 
 // A stdout line past the runner's size cap is dropped unparsed; the end-of-turn
@@ -137,50 +127,34 @@ export function renderTranscript({ events, tailTurns = null }) {
 }
 
 // stopReasons of a final assistant message that mean the turn did not finish.
+// pi-tick's own rule: the package fails only error and aborted, not a turn
+// that ended waiting on a tool call (toolUse).
 const FAILED_STOP_REASONS = new Set(["error", "aborted", "toolUse"]);
 
-// Whether a message (assistant or tool-result shaped; see transcript-view.mjs
-// for the shapes) shows that a tool was called or answered.
-function messageShowsTool(m) {
-  if (!m || typeof m !== "object") return false;
-  if (m.role === "tool" || m.role === "toolResult") return true;
-  if (m.stopReason === "toolUse") return true;
-  return Array.isArray(m.content) && m.content.some((p) => p && (p.type === "toolCall" || p.type === "tool_use"));
-}
+export const NO_RESULT_ERROR = "pi ended without agent_end";
 
-// Whether one event of pi's stream is evidence of tool use: a tool execution
-// event, a message carrying a tool call or result (also inside agent_end /
-// turn_end summaries), or a streamed tool-call delta.
-export function eventShowsTool(evt) {
-  if (!evt || typeof evt.type !== "string") return false;
-  if (evt.type.startsWith("tool_execution_")) return true;
-  if (messageShowsTool(evt.message)) return true;
-  if (Array.isArray(evt.messages) && evt.messages.some(messageShowsTool)) return true;
-  if (Array.isArray(evt.toolResults) && evt.toolResults.length > 0) return true;
-  const delta = evt.assistantMessageEvent;
-  return !!delta && typeof delta.type === "string" && /^tool_?call/i.test(delta.type);
-}
-
-// ─── Phase: RPC handshake lifecycle ────────────────────────────────────
-// Keeps a slash-command job's (--mode rpc) stdin open until the assistant
-// turn finishes — closing it right after the prompt only proves pi
-// accepted the command, yielding an instant exit 0 with a tiny transcript.
-// `agent_settled` (pi: no retry, compaction or queued continuation remains)
-// closes stdin; for pi versions that never emit it, a final `agent_end`
-// closes it after a short grace unless more work starts. A `response`/prompt
-// event with no
-// subsequent `agent_start` within 250ms (a command that never dispatched
-// to the agent, e.g. a built-in slash command) falls back to closing it
-// too. A rejected prompt (`response`/prompt with success:false) fails the run
-// and closes stdin, and `extension_ui_request` dialogs are answered as
-// cancelled (nobody is there to answer them). Also tracks usage/final-text from message_end events, which the
-// run record needs.
+// ─── Phase: lifecycle ───────────────────────────────────────────────────
+// The package's fold reads the stream (agents/fold.mjs); this adds pi-tick's
+// outcome rules and, for a slash-command job (--mode rpc), keeps stdin open
+// until the assistant turn finishes — closing it right after the prompt only
+// proves pi accepted the command, yielding an instant exit 0 with a tiny
+// transcript. The package's live.settled() (`agent_settled`: no retry,
+// compaction or queued continuation remains; or a rejected prompt) closes
+// stdin; for pi versions that never emit it, a final `agent_end` closes it
+// after a short grace unless more work starts. A `response`/prompt event with
+// no subsequent `agent_start` within 250ms (a command that never dispatched to
+// the agent, e.g. a built-in slash command) falls back to closing it too.
+// `extension_ui_request` dialogs are answered as cancelled (nobody is there to
+// answer them).
 //
-// For retries (issue #62) it also latches, for the WHOLE child lifetime:
-//  - tool evidence (eventShowsTool): never reset by a new turn or by an
-//    agent_end with willRetry, since pi's own retry does not undo a tool call;
-//  - whether every line parsed: a line that is not JSON may hide an event, so
-//    "no tool evidence" can no longer be trusted.
+// Outcome: the LAST assistant message decides (an earlier error that a retry
+// recovered from must not fail the run, issue #13); a turn that ended with an
+// error, aborted or still waiting on a tool call fails, and so does a one-shot
+// run that ended without agent_end. Its text is the preview: a final message
+// with no text must not show an earlier message's text as the result.
+//
+// For retries (issue #62) the package's toolSeen latches tool evidence for the
+// whole child lifetime (pi's own retry does not undo a tool call).
 const SETTLE_GRACE_MS = 1000;
 const RPC_UI_DIALOGS = new Set(["select", "confirm", "input", "editor"]);
 
@@ -189,112 +163,78 @@ export function createRpcLifecycle(plan, child) {
   let agentStarted = false;
   let closeTimer = null;
   let settleTimer = null;
-  let lastUsage = null;
-  let finalText = null;
-  let finalError = null;
-  let toolEvidence = false;
-  let parseComplete = true;
+  let last = null; // the last assistant message: { stop, errorMessage, hasText }
 
   const closeStdin = () => {
     if (isSlashCommand && child.stdin && !child.stdin.destroyed) {
       try { child.stdin.end(); } catch { /* pipe already gone */ }
     }
   };
-
+  const cancelCloseTimer = () => {
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+  };
   const cancelSettleTimer = () => {
     if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
   };
 
-  const handleEvent = (evt) => {
-    if (!evt || typeof evt.type !== "string") return;
-    if (!toolEvidence && eventShowsTool(evt)) toolEvidence = true;
+  const onEvent = (evt) => {
+    if (evt.type === "message_end" && evt.message && evt.message.role === "assistant") {
+      const m = evt.message;
+      const hasText = Array.isArray(m.content) && m.content.some((p) => p && p.type === "text" && typeof p.text === "string" && p.text.trim());
+      last = { stop: m.stopReason, errorMessage: m.errorMessage, hasText };
+    }
+    if (!isSlashCommand) return;
     if (evt.type === "agent_start") {
       agentStarted = true;
-      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      cancelCloseTimer();
       cancelSettleTimer();
     }
     // agent_end is not the end of the work: pi can retry (willRetry) or run
-    // queued follow-ups after it. pi's real end marker is agent_settled, which
-    // closes stdin. Older pi versions never emit it, so a final agent_end
-    // (no willRetry) arms a grace timer as a fallback; pi starts any follow-up
-    // (agent_start) right after agent_end, which cancels the timer, and
-    // agent_settled normally follows within milliseconds.
-    if (evt.type === "agent_settled") { cancelSettleTimer(); closeStdin(); }
-    if (evt.type === "agent_end" && !evt.willRetry && !settleTimer) {
-      settleTimer = setTimeout(() => { settleTimer = null; closeStdin(); }, SETTLE_GRACE_MS);
-    }
-    if (evt.type === "response" && evt.command === "prompt" && evt.success === false && isSlashCommand) {
-      // pi rejected the prompt (no API key, auth, ...) and then exits 0: fail the run.
-      finalError = String(evt.error || "prompt rejected");
-      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+    // queued follow-ups after it. pi's real end marker is agent_settled.
+    // Older pi versions never emit it, so a final agent_end (no willRetry)
+    // arms a grace timer as a fallback; pi starts any follow-up (agent_start)
+    // right after agent_end, which cancels the timer, and agent_settled
+    // normally follows within milliseconds.
+    if (agents.pi.live.settled(evt)) {
+      cancelCloseTimer();
       cancelSettleTimer();
       closeStdin();
-    } else if (evt.type === "response" && evt.command === "prompt" && isSlashCommand) {
+    } else if (evt.type === "response" && evt.command === "prompt") {
       closeTimer = setTimeout(() => {
         if (!agentStarted) closeStdin();
       }, 250);
     }
+    if (evt.type === "agent_end" && !evt.willRetry && !settleTimer) {
+      settleTimer = setTimeout(() => { settleTimer = null; closeStdin(); }, SETTLE_GRACE_MS);
+    }
     // RPC mode reports hasUI, so dialog methods block until answered; there is
     // no human, so cancel them. Other methods (notify, setStatus, ...) are
     // fire-and-forget and need no reply.
-    if (evt.type === "extension_ui_request" && isSlashCommand && evt.id != null && RPC_UI_DIALOGS.has(evt.method)
+    if (evt.type === "extension_ui_request" && evt.id != null && RPC_UI_DIALOGS.has(evt.method)
         && child.stdin && !child.stdin.destroyed) {
       try {
         child.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: evt.id, cancelled: true })}\n`);
       } catch { /* pipe already gone */ }
     }
-    if (evt.type === "message_end" && evt.message) {
-      if (evt.message.usage) lastUsage = evt.message.usage;
-      if (evt.message.role === "assistant") {
-        // The LAST assistant message decides: an earlier error that a retry
-        // recovered from must not fail the run (issue #13).
-        // The preview is the last assistant message's text: a final message
-        // with no text must not show an earlier message's text as the result.
-        // A turn that ended aborted, or still waiting on a tool call, did not
-        // finish and fails the run too.
-        finalText = null;
-        const stop = evt.message.stopReason;
-        finalError = FAILED_STOP_REASONS.has(stop)
-          ? String(evt.message.errorMessage || (stop === "error" ? "model error" : `run ended with stopReason ${stop}`))
-          : null;
-      }
-      if (evt.message.role === "assistant" && Array.isArray(evt.message.content)) {
-        const texts = evt.message.content
-          .filter((p) => p && p.type === "text" && typeof p.text === "string")
-          .map((p) => p.text);
-        if (texts.length > 0) {
-          const joined = texts.join("\n").trim();
-          if (joined.length > 0) finalText = joined;
-        }
-      }
-    }
   };
 
-  return {
-    writePrompt: (prompt) => {
-      if (isSlashCommand && child.stdin && !child.stdin.destroyed) {
-        try {
-          // pi only treats text starting with "/" as a command and the mode was
-          // chosen from the left-trimmed prompt, so send it left-trimmed too.
-          child.stdin.write(`${JSON.stringify({ type: "prompt", message: String(prompt).trimStart() })}\n`);
-        } catch { /* pipe already gone; the 'error' listener handles async EPIPE */ }
-      }
-    },
-    handleLine: (line) => {
-      let evt;
-      try { evt = JSON.parse(line); } catch { parseComplete = false; return; /* not JSON; ignore */ }
-      try { handleEvent(evt); } catch { parseComplete = false; }
-    },
-    clear: () => {
-      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
-      cancelSettleTimer();
-    },
-    getLastUsage: () => lastUsage,
-    getFinalText: () => finalText,
-    getFinalError: () => finalError,
-    // { toolEvidence, parseComplete, retryAllowed }: see the notes above
-    // createRpcLifecycle. A slash-command (RPC) job is never retried: its
-    // handler can act without any tool call.
-    getRetryFacts: () => ({ toolEvidence, parseComplete, retryAllowed: !isSlashCommand }),
+  const finalError = (p) => {
+    if (last && FAILED_STOP_REASONS.has(last.stop)) {
+      return String(last.errorMessage || (last.stop === "error" ? "model error" : `run ended with stopReason ${last.stop}`));
+    }
+    // The package's verdict: a rejected RPC prompt, or a cut-off answer (length).
+    if (p.error) return p.error;
+    return !isSlashCommand && !p.completed ? NO_RESULT_ERROR : null;
   };
+
+  return createFoldLifecycle("pi", plan, child, {
+    onEvent,
+    finalError,
+    finalText: (p) => (last && last.hasText ? p.final.trim() || null : null),
+    clear: () => { cancelCloseTimer(); cancelSettleTimer(); },
+    // A slash-command (RPC) job is never retried: its handler can act
+    // without any tool call.
+    retryAllowed: !isSlashCommand,
+    authoritative: false,
+  });
 }

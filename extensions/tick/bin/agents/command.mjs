@@ -15,7 +15,6 @@ export function plan(job) {
 }
 
 export const classify = () => ({ taskflow: false });
-export const usage = () => null;
 export const onOversizedLine = () => null;
 
 // A script's output is not agent events: show it verbatim.
@@ -33,7 +32,7 @@ export function createLifecycle() {
       if (t) last = t.slice(0, 2000);
     },
     getFinalText: () => last,
-    getLastUsage: () => null,
+    getUsage: () => null,
     getFinalError: () => null,
     // A script's output says nothing about what it did, so a command job is
     // only retried when it never spawned (retry.mjs: attemptRetryable).

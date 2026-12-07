@@ -13,7 +13,8 @@
 // .mjs file dropped under bin/ (including bin/backends/) is part of the
 // bundle automatically.
 
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dataDir } from "./bin/paths.mjs";
@@ -36,6 +37,32 @@ export function listBundleFiles(root = binDir()) {
   };
   walk(root);
   return out.sort();
+}
+
+// The runtime dependency the bin/ modules import by name.
+export const ADAPTERS_PACKAGE = "@gscode1/agent-adapters";
+
+// The installed CLI runs from the data dir, where no node_modules lies above
+// it, so the package ships inside each version dir as
+// node_modules/@gscode1/agent-adapters/ (package.json, needed for
+// "type": "module", and dist/**/*.js). Returns [path in the version dir,
+// absolute source path] pairs, sorted. Resolved from here, as bin/ resolves it.
+export function listPackageFiles() {
+  const entry = createRequire(import.meta.url).resolve(ADAPTERS_PACKAGE); // <root>/dist/index.js
+  const root = dirname(dirname(entry));
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  if (pkg.name !== ADAPTERS_PACKAGE) throw new Error(`${ADAPTERS_PACKAGE} not found at ${root}`);
+  const dest = join("node_modules", ADAPTERS_PACKAGE);
+  const out = [[join(dest, "package.json"), join(root, "package.json")]];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (entry.endsWith(".js")) out.push([join(dest, relative(root, full)), full]);
+    }
+  };
+  walk(join(root, "dist"));
+  return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 // Absolute path to a bundled (source-tree) file, given its bin/-relative path.

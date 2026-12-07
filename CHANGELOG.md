@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- pi, claude and agy runs are now built and parsed by [`@gscode1/agent-adapters`](https://www.npmjs.com/package/@gscode1/agent-adapters) 0.3.0 (pinned; bundled with the installed CLI under `cli/<version>-<hash>/node_modules/`). Its child environment and process-tree kill are used too; outcome rules, exit codes and retries stay pi-tick's own (#111).
+- pi: the prompt goes on stdin instead of argv (`pi -p --mode json --no-session`); it no longer shows in `ps`. A prompt starting with `-`, `@` or `/` (when it is not a slash command) still gets a leading space.
+- pi: a json-mode run that exits without `agent_end` fails (`model_error`, "pi ended without agent_end"); one whose last message stopped with `length` fails with "response truncated: output token limit reached".
+- pi: `tokens` are summed over every assistant message of the run and include the cache fields; pi's reported cost is recorded as `costUsd`. They used to be the last message's, without cache; a pi run without usage now records `{ input: 0, output: 0 }` instead of no `tokens`, and the `inputTokens`/`outputTokens` aliases are no longer read. The preview joins a message's text parts without a separator.
+- pi RPC (slash-command) prompts carry `streamingBehavior: "steer"`.
+- agy: the prompt goes on stdin as a stream-json user event (`--input-format stream-json ... -p=`), not as `--print=<prompt>`; it no longer shows in `ps`, and a large `{{when.stdout}}` no longer fails as `spawn_error` (`E2BIG`). Tokens are summed over the run's finished response steps. A `SUCCESS` result that carries an error fails the run; a status-only failure reads `ERROR` instead of `status ERROR`.
+- claude: `-` and `@` at the start of a prompt get a leading space, like `/`. Tokens and cost are summed over the run's results. Error texts are `<subtype>: <message>` (e.g. `error_max_turns: Reached maximum number of turns (1)`; was `error_max_turns: max turns reached: ...`).
+- pi, claude and agy children get the package's environment: every coding agent's nesting variables are removed (`CLAUDECODE`, `CLAUDE_CODE_*`, `PI_CODING_AGENT*`, `PI_SESSION_*`, `CODEX_*`, `ANTIGRAVITY_*`, ...; pi children used to inherit them all), login variables are kept (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_*`, `PI_CODING_AGENT_DIR`), inherited git locations (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, ...) are removed, and `GIT_TERMINAL_PROMPT=0` is set.
+- `pi-tick kill` refuses a recorded pid that does not lead its own process group instead of signalling it.
+
 ### Fixed
 - cron: the baked `PATH` and `PI_TICK_*` overrides moved from the crontab line into `<data>/cron-env/<id>.sh`, which the line sources. With a long `PATH` the line exceeded Debian cron's 1000-character limit and `enable` failed with "command too long". Re-enable cron jobs to pick this up.
 - `list`/`kill` and the overlap check no longer mistake a live run for a dead one when they run with another `TZ` than the runner (process start times are now compared in UTC); a false `orphaned` record was logged and a second run could start.

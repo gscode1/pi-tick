@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { agentAdapter } from "../extensions/tick/bin/agents/index.mjs";
 import * as pi from "../extensions/tick/bin/agents/pi.mjs";
-import { plan, createRpcLifecycle, protectPromptArg } from "../extensions/tick/bin/agents/pi.mjs";
+import { plan, createRpcLifecycle, NO_RESULT_ERROR } from "../extensions/tick/bin/agents/pi.mjs";
 import { listBundleFiles } from "../extensions/tick/bundle.mjs";
 
 test("agentAdapter: jobs without an agent use the pi adapter", () => {
@@ -20,34 +20,35 @@ test("agentAdapter: unknown agent throws", () => {
 
 test("pi adapter: plan picks argv and the stdin mode from the job", () => {
   assert.deepEqual(plan({ prompt: "hello", model: "m" }, {}), {
-    args: ["--mode", "json", "-p", "--no-session", "--model", "m", "hello"], stdin: "ignore", prompt: "hello", effectiveModel: "m",
+    args: ["-p", "--mode", "json", "--model", "m", "--no-session"], stdin: "prompt", prompt: "hello", env: {}, effectiveModel: "m",
   });
-  assert.deepEqual(plan({ prompt: "/compact" }, { defaultModel: "d" }), {
-    args: ["--mode", "rpc", "--no-session", "--model", "d"], stdin: "rpc", prompt: "/compact", effectiveModel: "d",
+  const rpc = plan({ prompt: "/compact" }, { defaultModel: "d" });
+  assert.deepEqual({ ...rpc, prompt: JSON.parse(rpc.prompt) }, {
+    args: ["--mode", "rpc", "--model", "d", "--no-session"], stdin: "rpc", env: {}, effectiveModel: "d",
+    prompt: { type: "prompt", message: "/compact", streamingBehavior: "steer" },
   });
-  // issue #41 guard lives with the pi argv now
-  assert.equal(plan({ prompt: "--help" }, {}).args.at(-1), " --help");
-  assert.equal(protectPromptArg("@file"), " @file");
+  assert.ok(rpc.prompt.endsWith("}\n"));
+  // issue #41: the stdin prompt is protected too
+  assert.equal(plan({ prompt: "--help" }, {}).prompt, " --help");
+  assert.equal(plan({ prompt: "@file" }, {}).prompt, " @file");
 });
 
 test("pi adapter: plan substitutes {{when.stdout}} into the sent text but classifies from the original prompt", () => {
   const p = plan({ prompt: "x {{when.stdout}}" }, { whenStdout: "/tf:evil" });
-  assert.equal(p.stdin, "ignore");
+  assert.equal(p.stdin, "prompt");
   assert.equal(p.prompt, "x /tf:evil");
-  assert.equal(plan({ prompt: "{{when.stdout}}" }, { whenStdout: "/danger" }).args.at(-1), " /danger");
+  assert.equal(plan({ prompt: "{{when.stdout}}" }, { whenStdout: "/danger" }).prompt, " /danger");
+  assert.equal(plan({ prompt: "{{when.stdout}}" }, { whenStdout: "  /danger" }).prompt, "   /danger");
   assert.equal(plan({ prompt: "a {{when.stdout}} b" }, {}).prompt, "a  b");
 });
 
-test("adapters: classify, usage, onOversizedLine and renderTranscript hooks", () => {
+test("adapters: classify, onOversizedLine and renderTranscript hooks", () => {
   const piA = agentAdapter("pi");
   const cmd = agentAdapter("command");
   assert.deepEqual(piA.classify({ prompt: "/tf:daily x=1" }), { taskflow: true });
   assert.deepEqual(piA.classify({ prompt: "/compact" }), { taskflow: false });
   assert.deepEqual(cmd.classify({ prompt: "/tf:daily" }), { taskflow: false });
-  assert.deepEqual(piA.usage({ input: 3, output: 4 }), { input: 3, output: 4 });
-  assert.deepEqual(piA.usage({ inputTokens: 5, outputTokens: 6 }), { input: 5, output: 6 });
-  assert.equal(piA.usage(null), null);
-  assert.equal(cmd.usage({ input: 1 }), null);
+  assert.equal(cmd.lifecycle({}, {}).getUsage(), null);
   assert.equal(piA.onOversizedLine('{"type":"agent_end","messages":[' + "x".repeat(10)), '{"type":"agent_end"}');
   assert.equal(piA.onOversizedLine('{"type":"message_end"'), null);
   assert.equal(cmd.onOversizedLine('{"type":"agent_end"'), null);
@@ -61,9 +62,13 @@ test("adapters: static facts the commands rely on", () => {
   assert.deepEqual([piA.binaryName, piA.pinPath, piA.supportsModel], ["pi", true, true]);
   assert.deepEqual([cmd.binaryName, cmd.pinPath, cmd.supportsModel], [null, false, false]);
   const env = { A: "1" };
-  for (const a of [piA, cmd]) {
-    assert.deepEqual(a.env(env), env);
-    assert.notEqual(a.env(env), env, "env hook returns a copy");
+  assert.deepEqual(cmd.env(env), env);
+  assert.notEqual(cmd.env(env), env, "env hook returns a copy");
+  // The agents get the package's agentEnv(): nesting markers and inherited
+  // git locations go, logins stay.
+  for (const id of ["pi", "claude", "agy"]) {
+    const out = agentAdapter(id).env({ A: "1", CLAUDECODE: "1", PI_SESSION_ID: "s", GIT_DIR: "/x", CLAUDE_CODE_OAUTH_TOKEN: "t" });
+    assert.deepEqual(out, { A: "1", CLAUDE_CODE_OAUTH_TOKEN: "t", GIT_TERMINAL_PROMPT: "0" }, id);
   }
 });
 
@@ -82,7 +87,7 @@ test("bundle manifest ships the agents/ adapters to the stable CLI", () => {
 // ─── pi lifecycle outcome rules ─────────────────────────────────────────
 function lifecycle(isSlashCommand = true) {
   const stdin = { destroyed: false, ended: 0, write() {}, end() { this.ended++; } };
-  const rpc = createRpcLifecycle({ stdin: isSlashCommand ? "rpc" : "ignore" }, { stdin });
+  const rpc = createRpcLifecycle({ stdin: isSlashCommand ? "rpc" : "prompt" }, { stdin });
   const send = (evt: object) => rpc.handleLine(JSON.stringify(evt));
   const assistant = (extra: object) => send({ type: "message_end", message: { role: "assistant", content: [], ...extra } });
   return { rpc, stdin, send, assistant };
@@ -147,10 +152,15 @@ test("pi lifecycle: extension_ui_request dialogs are answered as cancelled; fire
 
 test("pi lifecycle: writePrompt sends the prompt left-trimmed, matching the slash-mode decision", () => {
   const writes: string[] = [];
-  const stdin = { destroyed: false, write: (s: string) => { writes.push(s); }, end() {} };
-  const rpc = createRpcLifecycle({ stdin: "rpc" }, { stdin });
-  rpc.writePrompt("  \n /skill:review now ");
-  assert.deepEqual(JSON.parse(writes[0]), { type: "prompt", message: "/skill:review now " });
+  let ended = 0;
+  const stdin = { destroyed: false, write: (s: string) => { writes.push(s); }, end() { ended++; } };
+  const p = plan({ prompt: "  \n /skill:review now " }, {});
+  createRpcLifecycle(p, { stdin }).writePrompt(p.prompt);
+  assert.deepEqual(JSON.parse(writes[0]), { type: "prompt", message: "/skill:review now ", streamingBehavior: "steer" });
+  assert.equal(ended, 0, "RPC stdin stays open");
+  const once = plan({ prompt: "hi" }, {});
+  createRpcLifecycle(once, { stdin }).writePrompt(once.prompt);
+  assert.deepEqual([writes[1], ended], ["hi", 1]);
 });
 
 for (const stopReason of ["aborted", "toolUse"]) {
@@ -171,10 +181,11 @@ test("pi lifecycle: errorMessage is the failure text; an error without one stays
 });
 
 test("pi lifecycle: an aborted or toolUse message followed by a clean stop succeeds", () => {
-  const { rpc, assistant } = lifecycle(false);
+  const { rpc, assistant, send } = lifecycle(false);
   assistant({ stopReason: "toolUse", content: text("calling a tool") });
   assistant({ stopReason: "aborted" });
   assistant({ stopReason: "stop", content: text("done") });
+  send({ type: "agent_end" });
   assert.equal(rpc.getFinalError(), null);
   assert.equal(rpc.getFinalText(), "done");
 });
@@ -184,6 +195,28 @@ test("pi lifecycle: preview is the last assistant message's text, not an earlier
   assistant({ stopReason: "toolUse", content: text("Let me check the logs") });
   assistant({ stopReason: "stop", content: [] });
   assert.equal(rpc.getFinalText(), null);
+});
+
+test("pi lifecycle: a one-shot run without agent_end fails; an RPC run is judged by its messages", () => {
+  const once = lifecycle(false);
+  once.assistant({ stopReason: "stop", content: text("done") });
+  assert.equal(once.rpc.getFinalError(), NO_RESULT_ERROR);
+  once.send({ type: "agent_end" });
+  assert.equal(once.rpc.getFinalError(), null);
+  const rpc = lifecycle(true);
+  rpc.assistant({ stopReason: "stop", content: text("done") });
+  assert.equal(rpc.rpc.getFinalError(), null);
+  rpc.rpc.clear();
+});
+
+test("pi lifecycle: length fails the run; usage sums every assistant message with its cache and cost", () => {
+  const { rpc, assistant, send } = lifecycle(false);
+  const usage = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: { total: 0.5 } };
+  assistant({ stopReason: "stop", content: text("a"), usage });
+  assistant({ stopReason: "length", content: text("b"), usage });
+  send({ type: "agent_end" });
+  assert.match(rpc.getFinalError(), /output token limit/);
+  assert.deepEqual(rpc.getUsage(), { input: 16, output: 4, cost: 1 });
 });
 
 test("pi lifecycle: retryAllowed is false for RPC (slash-command) jobs only", () => {

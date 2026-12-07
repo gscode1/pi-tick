@@ -4,7 +4,8 @@
 // scripts/install.mjs (issue #32). Layout under the data dir:
 //
 //   pi-tick.mjs                      stable shim (0755); plists/crontab/symlinks point here
-//   cli/<version>-<hash12>/          immutable install of bin/ (+ manifest.json)
+//   cli/<version>-<hash12>/          immutable install of bin/ (+ manifest.json, and
+//                                    node_modules/@gscode1/agent-adapters: see listPackageFiles)
 //   cli/current -> <version>-<hash12>   atomically swapped symlink
 //   install.lock                     serializes concurrent installers
 //
@@ -46,7 +47,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dataDir } from "./bin/paths.mjs";
 import { withFileLock } from "./bin/catalog.mjs";
-import { binDir, bundledPath, listBundleFiles } from "./bundle.mjs";
+import { binDir, bundledPath, listBundleFiles, listPackageFiles } from "./bundle.mjs";
 
 const HASH_LEN = 12;
 const MANIFEST = "manifest.json";
@@ -318,7 +319,10 @@ export async function installBundle(opts = {}) {
       return { ok: false, reason: `bundled CLI not found under ${src}` };
     }
     const version = opts.version ?? bundleVersion();
-    const entries = files.map((rel) => [rel, readFileSync(bundledPath(rel, src))]);
+    const entries = [
+      ...files.map((rel) => [rel, readFileSync(bundledPath(rel, src))]),
+      ...listPackageFiles().map(([rel, abs]) => [rel, readFileSync(abs)]),
+    ];
     const hash = hashBundle(entries);
     mkdirSync(root, { recursive: true, mode: 0o700 });
     return await withFileLock(

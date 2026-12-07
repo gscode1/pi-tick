@@ -75,6 +75,8 @@ function mockChild(b: Behaviour) {
     }
     for (const l of b.lines ?? []) child.stdout.emit("data", Buffer.from((typeof l === "string" ? l : JSON.stringify(l)) + "\n"));
     if (b.hang) return;
+    // pi ends every one-shot run with agent_end; without it the run fails.
+    child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "agent_end" }) + "\n"));
     child.closed = true;
     child.emit("close", b.code ?? 0, b.signal ?? null);
   }, 5);

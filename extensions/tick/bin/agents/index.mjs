@@ -20,28 +20,32 @@
 //   resolve(job, pathEnv?)  absolute path of the executable, or null; PATH
 //                   adapters search `pathEnv` (default: this process's PATH).
 //   env(env)        the environment the child runs with: returns a new object
-//                   (identity for pi/command; others strip nesting variables).
+//                   (identity for command; the package's agentEnv() for the
+//                   agents: no nesting markers or inherited git locations).
 //   plan(job, { defaultModel, whenStdout })
-//                   pure; returns { args, stdin, prompt, effectiveModel }.
-//                   `stdin` is how the prompt reaches the child: "ignore"
-//                   (argv carries it), "prompt" (written to stdin, then
-//                   stdin is closed) or "rpc" (a JSON line; stdin stays open
-//                   until the lifecycle closes it). `prompt` is the text the
-//                   lifecycle's writePrompt receives.
+//                   pure; returns { args, stdin, prompt, env?, effectiveModel }.
+//                   For pi, claude and agy it is the package's command() with
+//                   pi-tick's policy flags. `stdin` is how the prompt reaches
+//                   the child: "ignore" (argv carries it), "prompt" (written
+//                   to stdin, then stdin is closed) or "rpc" (a JSON line;
+//                   stdin stays open until the lifecycle closes it). `prompt`
+//                   is the text the lifecycle's writePrompt receives; `env`
+//                   goes on top of env(env).
 //   classify(job)   run-mode facts from the original prompt: { taskflow }.
 //   lifecycle(plan, child)
 //                   tracks the child's stdout: writePrompt(prompt),
 //                   handleLine(line), clear(), getFinalText(),
-//                   getFinalError(), getLastUsage(), and getRetryFacts() ->
+//                   getFinalError(), getUsage() -> { input, output, cost }
+//                   or null (`cost`, USD or null, is the run record's
+//                   costUsd), and getRetryFacts() ->
 //                   { toolEvidence, parseComplete, retryAllowed }. Only an
 //                   adapter that reports retryAllowed may be retried (see
 //                   retry.mjs); toolEvidence/parseComplete say whether a side
 //                   effect can be ruled out.
-//                   Optional: finalErrorIsAuthoritative() -> true when
+//                   Optional: getSessionId() (agy: the conversation id for
+//                   afterRun) and finalErrorIsAuthoritative() -> true when
 //                   getFinalError() is the run's error even on a non-zero
 //                   exit (it then wins over stderr; claude's result event).
-//   usage(raw)      maps getLastUsage() to { input, output, cost? } or null;
-//                   `cost` (USD) is recorded as the run record's costUsd.
 //   onOversizedLine(head)
 //                   a stdout line past the size cap was dropped unparsed;
 //                   returns a line for handleLine() when its head still says
@@ -58,6 +62,7 @@
 //                   its stderr) or null; must not throw, and should bound
 //                   its own time. A throw or rejection is caught and noted.
 import { existsSync } from "node:fs";
+import { agentEnv } from "@gscode1/agent-adapters/proc";
 import { resolvePiPath, resolveAgentBinary } from "../bin-resolve.mjs";
 import * as pi from "./pi.mjs";
 import * as command from "./command.mjs";
@@ -73,11 +78,10 @@ const adapters = {
     supportsModel: true,
     errorFallbackFromFinalText: false,
     resolve: (job) => (job.piPath && existsSync(job.piPath) ? job.piPath : resolvePiPath()),
-    env: (env) => ({ ...env }),
+    env: agentEnv,
     plan: pi.plan,
     classify: pi.classify,
     lifecycle: pi.createRpcLifecycle,
-    usage: pi.usage,
     onOversizedLine: pi.onOversizedLine,
     renderTranscript: pi.renderTranscript,
   },
@@ -93,7 +97,6 @@ const adapters = {
     plan: command.plan,
     classify: command.classify,
     lifecycle: command.createLifecycle,
-    usage: command.usage,
     onOversizedLine: command.onOversizedLine,
     renderTranscript: command.renderTranscript,
   },
@@ -105,11 +108,10 @@ const adapters = {
     supportsModel: true,
     errorFallbackFromFinalText: false,
     resolve: (_job, pathEnv) => resolveAgentBinary("claude", pathEnv),
-    env: claude.env,
+    env: agentEnv,
     plan: claude.plan,
     classify: claude.classify,
     lifecycle: claude.createLifecycle,
-    usage: claude.usage,
     onOversizedLine: claude.onOversizedLine,
     renderTranscript: claude.renderTranscript,
   },
@@ -121,11 +123,10 @@ const adapters = {
     supportsModel: true,
     errorFallbackFromFinalText: false,
     resolve: (_job, pathEnv) => resolveAgentBinary("agy", pathEnv),
-    env: agy.env,
+    env: agentEnv,
     plan: agy.plan,
     classify: agy.classify,
     lifecycle: agy.createLifecycle,
-    usage: agy.usage,
     onOversizedLine: agy.onOversizedLine,
     renderTranscript: agy.renderTranscript,
     afterRun: agy.afterRun,

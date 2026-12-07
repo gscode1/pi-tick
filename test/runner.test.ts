@@ -37,6 +37,9 @@ function createMockChild() {
   return child;
 }
 
+// pi's end-of-run event: a one-shot pi run that exits without it failed.
+const AGENT_END = Buffer.from(JSON.stringify({ type: "agent_end" }) + "\n");
+
 function getDefaultOptions() {
   return {
     nodePath: "/usr/bin/node",
@@ -60,7 +63,7 @@ test("runJob - exit_code", async () => {
     ...getDefaultOptions(),
     spawnFn: () => {
       child = createMockChild();
-      setTimeout(() => child.emit("close", 0, null), 10);
+      setTimeout(() => { child.stdout.emit("data", AGENT_END); child.emit("close", 0, null); }, 10);
       return child;
     }
   });
@@ -97,6 +100,7 @@ test("runJob - an errored message followed by a successful one stays a success",
       setTimeout(() => {
         child.stdout.emit("data", Buffer.from(assistantEnd({ stopReason: "error", errorMessage: "transient" })));
         child.stdout.emit("data", Buffer.from(assistantEnd({ stopReason: "stop", content: [{ type: "text", text: "OK" }] })));
+        child.stdout.emit("data", AGENT_END);
         child.emit("close", 0, null);
       }, 10);
       return child;
@@ -108,7 +112,7 @@ test("runJob - an errored message followed by a successful one stays a success",
   assert.equal(res.finalTextPreview, "OK");
 });
 
-test("runJob - usage maps input/output or inputTokens/outputTokens to record.tokens; absent usage records none", async () => {
+test("runJob - usage: every assistant message's input + cacheRead + cacheWrite and output, summed, plus cost", async () => {
   const run = async (usage) => {
     return runJob(defaultJob, "external", {
       ...getDefaultOptions(),
@@ -117,18 +121,21 @@ test("runJob - usage maps input/output or inputTokens/outputTokens to record.tok
         setTimeout(() => {
           const message = { role: "assistant", content: [], stopReason: "stop", ...(usage ? { usage } : {}) };
           child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "message_end", message }) + "\n"));
+          child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "message_end", message }) + "\n"));
+          child.stdout.emit("data", AGENT_END);
           child.emit("close", 0, null);
         }, 10);
         return child;
       },
     });
   };
-  assert.deepEqual((await run({ input: 11, output: 22 })).tokens, { input: 11, output: 22 });
-  assert.deepEqual((await run({ inputTokens: 33, outputTokens: 44 })).tokens, { input: 33, output: 44 });
-  // `input` wins when truthy; a zero falls through to the alternative name.
-  assert.deepEqual((await run({ input: 0, inputTokens: 5, output: 0, outputTokens: 6 })).tokens, { input: 5, output: 6 });
-  assert.deepEqual((await run({ cacheRead: 1 })).tokens, { input: 0, output: 0 });
-  assert.equal((await run(null)).tokens, undefined);
+  assert.deepEqual((await run({ input: 11, output: 22 })).tokens, { input: 22, output: 44 });
+  const cached: any = await run({ input: 1, cacheRead: 2, cacheWrite: 3, output: 4, cost: { total: 0.25 } });
+  assert.deepEqual([cached.tokens, cached.costUsd], [{ input: 12, output: 8 }, 0.5]);
+  // pi's own names only (no inputTokens/outputTokens); no usage counts as zero.
+  assert.deepEqual((await run({ inputTokens: 33, outputTokens: 44 })).tokens, { input: 0, output: 0 });
+  assert.deepEqual((await run(null)).tokens, { input: 0, output: 0 });
+  assert.equal((await run(null)).costUsd, undefined);
 });
 
 // Issue #55 — cmdAdd now stores `null` (not an evaluated default) for
@@ -144,7 +151,7 @@ test("runJob falls back to its own defaults when runtime-control fields are expl
       ...getDefaultOptions(),
       spawnFn: () => {
         child = createMockChild();
-        setTimeout(() => child.emit("close", 0, null), 10);
+        setTimeout(() => { child.stdout.emit("data", AGENT_END); child.emit("close", 0, null); }, 10);
         return child;
       },
     },
@@ -213,7 +220,7 @@ test("runJob treats timeoutMs 0 as disabled (child outliving a tiny interval is 
     ...getDefaultOptions(),
     spawnFn: () => {
       child = createMockChild();
-      setTimeout(() => child.emit("close", 0, null), 150);
+      setTimeout(() => { child.stdout.emit("data", AGENT_END); child.emit("close", 0, null); }, 150);
       return child;
     },
   });
@@ -285,7 +292,8 @@ test("runJob decodes a multi-byte UTF-8 character split across two chunks correc
   const splitAt = fullBuf.length - 1; // splits inside the 2-byte "é"
   const chunk1 = fullBuf.subarray(0, splitAt);
   const chunk2 = fullBuf.subarray(splitAt);
-  const res = await runJob(defaultJob, "external", {
+  // A command job: decoding is the runner's, and a pi run without agent_end fails.
+  const res = await runJob({ ...defaultJob, agent: "command" }, "external", {
     ...getDefaultOptions(),
     spawnFn: () => {
       child = createMockChild();
@@ -347,7 +355,8 @@ test("runJob - signal", async () => {
 test("runJob - async transcripts write", async () => {
   let child;
   const opts = getDefaultOptions();
-  const res = await runJob(defaultJob, "external", {
+  // A command job: plain stdout, and a pi run without agent_end fails.
+  const res = await runJob({ ...defaultJob, agent: "command" }, "external", {
     ...opts,
     spawnFn: () => {
       child = createMockChild();
@@ -408,8 +417,10 @@ for (const kind of ["homebrew-wrapper", "npm-shebang", "npm-symlink", "native"])
     const js = join(dir, "cli.mjs");
     writeFileSync(js, `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
+import { readFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify([...process.argv.slice(2), readFileSync(0, "utf8")]));
 console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "LAUNCH_OK" }] } }));
+console.log(JSON.stringify({ type: "agent_end" }));
 `, { mode: 0o755 });
     const piPath = kind === "native" ? "/bin/echo" : join(dir, "pi");
     if (kind === "homebrew-wrapper") {
@@ -428,12 +439,15 @@ console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", 
       executable: piPath,
       envPath: `${dirname(process.execPath)}:/usr/bin:/bin`,
     });
-    assert.equal(result.exitCode, 0, result.error ?? "launcher failed");
     assert.equal(existsSync(sentinel), false, "prompt must never be interpreted by a shell");
-    const expected = ["--mode", "json", "-p", "--no-session", prompt];
+    // The prompt goes to stdin (the argv file's last element).
+    const expected = ["-p", "--mode", "json", "--no-session", prompt];
     if (kind === "native") {
-      assert.equal(readFileSync(result.transcriptPath, "utf8"), expected.join(" ") + "\n");
+      // echo prints its argv but no agent_end: the run counts as failed.
+      assert.equal(result.error, "pi ended without agent_end");
+      assert.equal(readFileSync(result.transcriptPath, "utf8"), expected.slice(0, -1).join(" ") + "\n");
     } else {
+      assert.equal(result.exitCode, 0, result.error ?? "launcher failed");
       assert.deepEqual(JSON.parse(readFileSync(argvFile, "utf8")), expected);
       assert.match(readFileSync(result.transcriptPath, "utf8"), /LAUNCH_OK/);
     }
@@ -459,7 +473,7 @@ function writeShStub(name: string, body: string): string {
 }
 
 test("runJob never arms a timer above 2^31-1 ms (legacy 4294967295 catalog value)", async () => {
-  const piPath = writeShStub("slow-pi-legacy", "sleep 0.3\nexit 0");
+  const piPath = writeShStub("slow-pi-legacy", "sleep 0.3\necho '{\"type\":\"agent_end\"}'\nexit 0");
   const res = await runJob(
     { ...defaultJob, id: "legacy-limits", timeoutMs: 4294967295, idleTimeoutMs: 4294967295, killGraceMs: 4294967295 },
     "manual",
@@ -498,6 +512,7 @@ test("runJob: a child 'error' after spawn is not recorded as spawn_error", async
       const child = createMockChild();
       child.pid = 999999; // spawned: has a pid (never signalled in this test)
       setTimeout(() => {
+        child.stdout.emit("data", AGENT_END);
         child.emit("error", new Error("kill failed"));
         child.emit("close", 0, null);
       }, 10);
@@ -535,14 +550,18 @@ function piParseStub(argv) {
   return r;
 }
 
+// The prompt goes to stdin, never argv; pi reads a stdin message starting
+// with "-" or "@" as a flag or file too, so it gets a leading space.
 for (const prompt of ["-x foo", "--help", "@file", "---", "-", "@", "plain prompt", " -already spaced"]) {
   test(`runJob delivers prompt ${JSON.stringify(prompt)} to pi as the message (issue #41)`, async () => {
     let argv;
+    let sent = "";
     await runJob({ ...defaultJob, prompt }, "manual", {
       ...getDefaultOptions(),
       spawnFn: (_bin, args) => {
         argv = args;
         const child = createMockChild();
+        child.stdin = { destroyed: false, write: (s) => { sent += s; }, end() {}, on() {} };
         setTimeout(() => child.emit("close", 0, null), 5);
         return child;
       },
@@ -551,7 +570,8 @@ for (const prompt of ["-x foo", "--help", "@file", "---", "-", "@", "plain promp
     assert.deepEqual(parsed.errors, []);
     assert.deepEqual(parsed.fileArgs, []);
     assert.deepEqual(parsed.unknownFlags, []);
-    assert.equal(parsed.messages.length, 1);
-    assert.equal(parsed.messages[0].trim(), prompt.trim());
+    assert.deepEqual(parsed.messages, []);
+    assert.doesNotMatch(sent, /^[-@]/);
+    assert.equal(sent.trim(), prompt.trim());
   });
 }

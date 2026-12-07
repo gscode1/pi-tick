@@ -306,6 +306,33 @@ test("concurrent installs serialize: one version dir, no temp leftovers, working
   });
 });
 
+test("the installed CLI carries @gscode1/agent-adapters: it runs with NODE_PATH unset and no node_modules above it", async () => {
+  await withTempDir(async (dir) => {
+    const data = join(dir, "data");
+    const res = await installBundle({ dataDir: data, version: "1.0.0" });
+    assert.ok(res.ok, JSON.stringify(res));
+    for (let d = dir; d !== dirname(d); d = dirname(d)) assert.ok(!existsSync(join(d, "node_modules")), `node_modules above ${d}`);
+    const pkgDir = join(data, "cli", "current", "node_modules", "@gscode1", "agent-adapters");
+    const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+    const pinned = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).dependencies["@gscode1/agent-adapters"];
+    assert.deepEqual([pkg.type, pkg.version], ["module", pinned]);
+    assert.ok(existsSync(join(pkgDir, "dist", "proc.js")));
+    const env: Record<string, string | undefined> = { ...process.env, PI_TICK_DATA_DIR: data, PI_TICK_BACKEND: "launchd" };
+    delete env.NODE_PATH;
+    const shim = spawnSync(process.execPath, [join(data, "pi-tick.mjs"), "--help"], { cwd: dir, env, encoding: "utf8" });
+    assert.equal(shim.status, 0, shim.stderr);
+    // The adapters' parsers and process helpers load from the bundled copy.
+    const probe = `const { agents } = await import(${JSON.stringify(join(pkgDir, "dist", "index.js"))});
+const proc = await import(${JSON.stringify(join(pkgDir, "dist", "proc.js"))});
+await import(${JSON.stringify(join(data, "cli", "current", "agents", "index.mjs"))});
+const r = await import(${JSON.stringify(join(data, "cli", "current", "agents", "fold.mjs"))});
+process.stdout.write(String(typeof agents.pi.fold === "function" && typeof proc.killTree === "function" && typeof r.createFoldLifecycle === "function"));`;
+    const p = spawnSync(process.execPath, ["--input-type=module", "-e", probe], { cwd: dir, env, encoding: "utf8" });
+    assert.equal(p.status, 0, p.stderr);
+    assert.equal(p.stdout, "true");
+  });
+});
+
 // ─── launchd bootstrap retry ────────────────────────────────────────────
 
 function retrySetup(dir: string) {
