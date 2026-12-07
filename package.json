@@ -52,5 +52,8 @@
     "@earendil-works/pi-coding-agent": "^1.6.0",
     "typebox": "^1.2.16",
     "typescript": "^5.4.0"
+  },
+  "dependencies": {
+    "@gscode1/agent-adapters": "0.3.0"
   }
 }
