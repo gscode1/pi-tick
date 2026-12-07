@@ -153,6 +153,22 @@ test("isolate: the agent's new files inside a directory setup created are commit
   assert.deepEqual(files.filter((f) => f.startsWith("gen/") || f === "b.txt"), ["b.txt", "gen/feature.js"]);
 });
 
+test("isolate: a .git file the agent rewrote cannot make cleanup delete another directory", async () => {
+  const { dir, repo, options } = setup();
+  const precious = join(dir, "precious", "worktrees", "data");
+  mkdirSync(precious, { recursive: true });
+  writeFileSync(join(precious, "keep"), "x");
+  writeFileSync(join(precious, "gitdir"), join(dir, "elsewhere", ".git") + "\n");
+  const job = await add(repo, "tamper", `echo w > w.txt; git add -A; git -c user.name=a -c user.email=a@a commit -qm w; printf 'gitdir: %s\\n' '${precious}' > "$PI_TICK_WORKTREE/.git"`);
+  await runJob(job, "manual", options);
+  assert.ok(existsSync(join(precious, "keep")), "kept after the run");
+  // The run could not commit through the broken link, so its worktree was
+  // kept; deleting the job removes it.
+  assert.equal(await cmdDelete(["tamper"], { stdout: quiet, stderr: quiet }), 0);
+  assert.deepEqual(worktreesOf(dir, "tamper"), []);
+  assert.ok(existsSync(join(precious, "keep")), "kept after delete");
+});
+
 test("isolate: no changes means no branch (but the record still says what was isolated)", async () => {
   const { dir, repo, options } = setup();
   const job = await add(repo, "idle", `true`);

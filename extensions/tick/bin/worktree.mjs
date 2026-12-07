@@ -13,7 +13,7 @@
 //
 // CLI-only (`pi-tick add --isolate`): the tick_create tool has no field for it.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, rmdirSync, readdirSync, statSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, rmdirSync, readdirSync, statSync, lstatSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { join, dirname, basename, resolve } from "node:path";
 import { dataDir } from "./paths.mjs";
 
@@ -261,11 +261,15 @@ export async function finalizeWorktree(job, { dir, baseSha, runId, reason, exclu
 
 // The repository's `<common-dir>/worktrees/<id>` admin directory a worktree's
 // `.git` file points at, or null. Read before the worktree directory is gone.
+// The agent can rewrite `.git`, so the admin dir must point back at this
+// worktree (its `gitdir` file, written by git) before it is ever deleted.
 function adminDirOf(dir) {
   try {
     const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(dir, ".git"), "utf8"));
     const admin = m ? resolve(dir, m[1].trim()) : null;
-    return admin && basename(dirname(admin)) === "worktrees" ? admin : null;
+    if (!admin || basename(dirname(admin)) !== "worktrees") return null;
+    const back = resolve(admin, readFileSync(join(admin, "gitdir"), "utf8").trim());
+    return realpathSync(back) === realpathSync(join(dir, ".git")) ? admin : null;
   } catch {
     return null;
   }
