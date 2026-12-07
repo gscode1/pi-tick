@@ -1,15 +1,15 @@
 // ─── agy agent ──────────────────────────────────────────────────────────
 // Unit tests run against real captured `agy --print=... --output-format
-// stream-json` streams (test/fixtures/agy/, agy 1.5.20, paths and
+// stream-json` streams (the stream is the same with the prompt on stdin) (test/fixtures/agy/, agy 1.5.20, paths and
 // conversation ids replaced); no model is called.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, realpathSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, realpathSync, existsSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentAdapter } from "../extensions/tick/bin/agents/index.mjs";
 import {
-  plan, createLifecycle, usage, toChatEvents, afterRun, isConversationId, NO_RESULT_ERROR, AGY_BASE_ARGS,
+  plan, createLifecycle, toChatEvents, afterRun, NO_RESULT_ERROR, AGY_POLICY_ARGS,
 } from "../extensions/tick/bin/agents/agy.mjs";
 import { resolveAgentBinary } from "../extensions/tick/bin/bin-resolve.mjs";
 import { runJob } from "../extensions/tick/bin/runner.mjs";
@@ -40,21 +40,30 @@ test("agy adapter: registered with its static facts", () => {
   assert.equal(a.lifecycle, createLifecycle);
   assert.equal(a.afterRun, afterRun);
   assert.throws(() => agentAdapter("nope"), /expected pi, command, claude, agy/);
-  assert.deepEqual(a.env({ A: "1" }), { A: "1" });
+  assert.deepEqual(a.env({ A: "1", ANTIGRAVITY_CSRF_TOKEN: "x" }), { A: "1", GIT_TERMINAL_PROMPT: "0" });
 });
 
-test("agy adapter: plan puts the prompt in one --print= argv element; stdin ignored; only the job's --model applies", () => {
-  assert.deepEqual(plan({ prompt: "hello", model: "gemini-x" }, { defaultModel: "pi-default" }), {
-    args: ["--print=hello", ...AGY_BASE_ARGS, "--model", "gemini-x"], stdin: "ignore", prompt: "hello", effectiveModel: "gemini-x",
+// The prompt as agy reads it from stdin (one stream-json user event).
+const sent = (line: string) => {
+  assert.ok(line.endsWith("}\n"));
+  return JSON.parse(line).message.content;
+};
+
+test("agy adapter: plan puts the prompt in one JSON line on stdin; only the job's --model applies", () => {
+  const withModel = plan({ prompt: "hello", model: "gemini-x" }, { defaultModel: "pi-default" });
+  assert.deepEqual({ ...withModel, prompt: JSON.parse(withModel.prompt) }, {
+    args: ["--input-format", "stream-json", "--output-format", "stream-json", ...AGY_POLICY_ARGS, "--model", "gemini-x", "-p="],
+    stdin: "prompt", prompt: { event: "user", message: { role: "user", content: "hello" } }, env: {}, effectiveModel: "gemini-x",
   });
   const p = plan({ prompt: "hello" }, { defaultModel: "pi-default" });
   assert.equal(p.effectiveModel, null);
   assert.ok(!p.args.includes("--model"));
   assert.deepEqual(p.args.slice(p.args.indexOf("--mode"), p.args.indexOf("--mode") + 2), ["--mode", "accept-edits"]);
   for (const hazard of ["-x", "@README.md", "/help", "a\nb \"q\" ü"]) {
-    assert.equal(plan({ prompt: hazard }, {}).args[0], `--print=${hazard}`);
+    assert.equal(sent(plan({ prompt: hazard }, {}).prompt), hazard);
+    assert.ok(!plan({ prompt: hazard }, {}).args.includes(hazard));
   }
-  assert.equal(plan({ prompt: "check {{when.stdout}}" }, { whenStdout: "x" }).args[0], "--print=check x");
+  assert.equal(sent(plan({ prompt: "check {{when.stdout}}" }, { whenStdout: "x" }).prompt), "check x");
 });
 
 test("agy lifecycle: a successful run with tool steps (fixture success-tool)", () => {
@@ -62,27 +71,25 @@ test("agy lifecycle: a successful run with tool steps (fixture success-tool)", (
   assert.equal(rpc.getFinalText(), "PWD=/tmp/fixture/plain COMMIT=no");
   assert.equal(rpc.getFinalError(), null);
   assert.equal(rpc.finalErrorIsAuthoritative(), false);
-  assert.equal(rpc.getConversationId(), SUCCESS_ID);
+  assert.equal(rpc.getSessionId(), SUCCESS_ID);
   assert.deepEqual(rpc.getRetryFacts(), { toolEvidence: true, parseComplete: true, retryAllowed: false });
-  const raw = events("success-tool.jsonl").find((e) => e.event === "result").result.usage;
-  assert.deepEqual(usage(rpc.getLastUsage()), {
-    input: raw.input_tokens + raw.cache_read_tokens, output: raw.output_tokens + raw.thinking_tokens,
-  });
-  assert.equal(usage(null), null);
+  // The finished response steps: input with cache reads, output without the
+  // thinking tokens counted twice; no cost.
+  assert.deepEqual(rpc.getUsage(), { input: 32782, output: 704, cost: null });
 });
 
 test("agy lifecycle: status ERROR is an authoritative model error; no conversation to delete (fixture model-error)", () => {
   const rpc = replay("model-error.jsonl");
   assert.match(rpc.getFinalError(), /^invalid model selection \(--model "no-such-model-xyz"/);
   assert.equal(rpc.finalErrorIsAuthoritative(), true);
-  assert.equal(rpc.getConversationId(), null);
+  assert.equal(rpc.getSessionId(), null);
   assert.equal(rpc.getRetryFacts().toolEvidence, false);
 });
 
 test("agy lifecycle: an interrupted run reports its error and keeps the conversation id (fixture interrupted)", () => {
   const rpc = replay("interrupted.jsonl");
   assert.equal(rpc.getFinalError(), "interrupted");
-  assert.equal(rpc.getConversationId(), "00000000-0000-4000-8000-0000000000a2");
+  assert.equal(rpc.getSessionId(), "00000000-0000-4000-8000-0000000000a2");
   assert.equal(rpc.getRetryFacts().toolEvidence, true);
 });
 
@@ -92,7 +99,7 @@ test("agy lifecycle: no result event fails; streamed text is the preview", () =>
   assert.equal(rpc.getFinalError(), NO_RESULT_ERROR);
   assert.equal(rpc.finalErrorIsAuthoritative(), false);
   assert.equal(rpc.getFinalText(), "PWD=/tmp/fixture/plain COMMIT=no");
-  assert.equal(rpc.getConversationId(), SUCCESS_ID);
+  assert.equal(rpc.getSessionId(), SUCCESS_ID);
   const bad = createLifecycle();
   bad.handleLine("not json");
   assert.equal(bad.getRetryFacts().parseComplete, false);
@@ -103,24 +110,28 @@ test("agy lifecycle: no result event fails; streamed text is the preview", () =>
 });
 
 test("agy afterRun: deletes exactly the run's conversation; failures become a note, never a throw", async () => {
-  const calls: any[] = [];
+  const dir = realpathSync(tempDir("tick-agy-clean-"));
+  const argvFile = join(dir, "argv.txt");
+  const bin = join(dir, "agy");
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argvFile}'\ncase "$MODE" in fail) echo 'error: not found' >&2; exit 1;; slow) exec sleep 5;; esac\n`);
+  chmodSync(bin, 0o755);
   const rpc = replay("success-tool.jsonl");
-  const ok = (file: string, args: string[], opts: any, cb: any) => { calls.push({ file, args, opts }); cb(null, "", ""); };
-  assert.equal(await afterRun({ lifecycle: rpc, executable: "/bin/agy", env: { A: "1" }, cwd: "/tmp", execFileFn: ok }), null);
-  assert.deepEqual(calls[0].args, ["conversations", "clean", "--yes", SUCCESS_ID]);
-  assert.equal(calls[0].file, "/bin/agy");
-  assert.ok(calls[0].opts.timeout > 0 && calls[0].opts.timeout <= 10_000);
+  const run = (mode: string, extra = {}) => afterRun({ lifecycle: rpc, executable: bin, env: { ...process.env, MODE: mode }, cwd: dir, ...extra });
+  assert.equal(await run("ok"), null);
+  assert.deepEqual(readFileSync(argvFile, "utf8").trim().split("\n"), ["conversations", "clean", "--yes", SUCCESS_ID]);
   // no id (bad model run): nothing is run — `clean --yes` without an id would match everything
-  calls.length = 0;
-  assert.equal(await afterRun({ lifecycle: replay("model-error.jsonl"), executable: "/bin/agy", execFileFn: ok }), null);
-  assert.equal(calls.length, 0);
-  for (const id of ["", "--all", "-y", "a b", "x"]) assert.equal(isConversationId(id), false, id);
-  const failing = (_f: string, _a: string[], _o: any, cb: any) => cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "error: not found\n");
-  assert.equal(await afterRun({ lifecycle: rpc, executable: "/bin/agy", execFileFn: failing }), `could not delete agy conversation ${SUCCESS_ID}: error: not found`);
-  const timedOut = (_f: string, _a: string[], _o: any, cb: any) => cb(Object.assign(new Error("killed"), { killed: true }), "", "");
-  assert.match(await afterRun({ lifecycle: rpc, executable: "/bin/agy", execFileFn: timedOut, timeoutMs: 5 }), /timed out after 5ms/);
-  const throwing = () => { throw new Error("EACCES"); };
-  assert.match(await afterRun({ lifecycle: rpc, executable: "/bin/agy", execFileFn: throwing }), /EACCES/);
+  rmSync(argvFile);
+  assert.equal(await afterRun({ lifecycle: replay("model-error.jsonl"), executable: bin }), null);
+  // an id that is not plainly one is refused before any spawn
+  for (const id of ["--all", "-y", "a b", "x"]) {
+    const odd = createLifecycle();
+    odd.handleLine(JSON.stringify({ event: "init", conversation_id: id }));
+    assert.match(await afterRun({ lifecycle: odd, executable: bin }), /^could not delete agy conversation .*: not a conversation id/, id);
+  }
+  assert.ok(!existsSync(argvFile));
+  assert.equal(await run("fail"), `could not delete agy conversation ${SUCCESS_ID}: error: not found`);
+  assert.match(await run("slow", { timeoutMs: 50 }), /timed out after 50ms/);
+  assert.match(await afterRun({ lifecycle: rpc, executable: join(dir, "missing") }), /ENOENT/);
 });
 
 test("agy transcript: chat view shows tool calls with output, the response once, and errors", () => {
@@ -148,6 +159,7 @@ async function agyJob(id: string, prompt: string, fixtureName: string, { exit = 
     "#!/bin/sh",
     `if [ "$1" = conversations ]; then printf '%s\\n' "$@" > '${join(dir, "clean-argv.txt")}'; echo 'error: clean failed' >&2; exit ${cleanExit}; fi`,
     `printf '%s\\n' "$@" > '${join(dir, "argv.txt")}'`,
+    `cat > '${join(dir, "stdin.txt")}'`,
     `cat '${join(FIXTURES, fixtureName)}'`,
     stderrFixture ? `cat '${join(FIXTURES, stderrFixture)}' >&2` : "",
     `exit ${exit}`,
@@ -169,7 +181,8 @@ test("agy runJob: success records tokens and the final text, then deletes the co
   assert.equal(r.finalTextPreview, "PWD=/tmp/fixture/plain COMMIT=no");
   assert.ok(r.tokens.input > 0 && r.tokens.output > 0);
   assert.equal(r.costUsd, undefined);
-  assert.deepEqual(readFileSync(join(dir, "argv.txt"), "utf8").trim().split("\n"), ["--print=-x @f /look", ...AGY_BASE_ARGS]);
+  assert.deepEqual(readFileSync(join(dir, "argv.txt"), "utf8").trim().split("\n"), ["--input-format", "stream-json", "--output-format", "stream-json", ...AGY_POLICY_ARGS, "-p="]);
+  assert.equal(sent(readFileSync(join(dir, "stdin.txt"), "utf8")), "-x @f /look");
   assert.deepEqual(readFileSync(join(dir, "clean-argv.txt"), "utf8").trim().split("\n"), ["conversations", "clean", "--yes", SUCCESS_ID]);
   assert.equal(errs.out.join(""), "");
   const rec = JSON.parse(readFileSync(join(dir, "runs.jsonl"), "utf8").trim().split("\n").pop()!);
@@ -202,7 +215,7 @@ test("agy runJob: a bad model (exit 1, result ERROR) reports the result's error;
   assert.equal(r.exitCode, 1);
   assert.equal(r.reason, "model_error");
   assert.match(r.error, /^invalid model selection/);
-  assert.deepEqual(readFileSync(join(dir, "argv.txt"), "utf8").trim().split("\n").slice(-2), ["--model", "no-such-model-xyz"]);
+  assert.deepEqual(readFileSync(join(dir, "argv.txt"), "utf8").trim().split("\n").slice(-3), ["--model", "no-such-model-xyz", "-p="]);
   assert.ok(!existsSync(join(dir, "clean-argv.txt")));
 });
 
@@ -218,14 +231,14 @@ test("agy runJob: an interrupted stream fails with its error and is never retrie
   assert.ok(existsSync(join(dir, "clean-argv.txt")), "the interrupted run's conversation is deleted too");
 });
 
-test("agy runJob: a prompt too large for argv is recorded as a spawn failure, not a crash", async () => {
+test("agy runJob: a prompt too large for argv reaches agy whole on stdin", async () => {
   // add caps the prompt at 16 KiB, but {{when.stdout}} (up to 64 KiB, any
-  // number of times) can still push the final argv past the OS limit.
-  const { job, options } = await agyJob("agy-big", "{{when.stdout}}", "success-tool.jsonl");
-  const r = await runJob({ ...job, prompt: "x".repeat(4 * 1024 * 1024) }, "manual", options);
-  assert.equal(r.exitCode, 1);
-  assert.equal(r.reason, "spawn_error");
-  assert.match(r.error, /^spawn failed: .*E2BIG/);
+  // number of times) can push it past the OS argv limit; stdin has none.
+  const { dir, job, options } = await agyJob("agy-big", "{{when.stdout}}", "success-tool.jsonl");
+  const prompt = "x".repeat(4 * 1024 * 1024);
+  const r = await runJob({ ...job, prompt }, "manual", options);
+  assert.equal(r.exitCode, 0, r.error ?? "");
+  assert.equal(sent(readFileSync(join(dir, "stdin.txt"), "utf8")), prompt);
 });
 
 test("doctor: an agy job whose binary is not on PATH is reported", () => {

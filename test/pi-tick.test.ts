@@ -32,6 +32,7 @@ function mockPi() {
 echo '{"type":"message_update","message":{"role":"assistant"}}'
 echo '{"type":"message_end","message":{"role":"assistant","usage":{"input":42,"output":7}}}'
 echo '{"type":"message_end","message":{"role":"assistant","usage":{"input":100,"output":50}}}'
+echo '{"type":"agent_end"}'
 exit 0
 `;
 }
@@ -51,6 +52,7 @@ function mockPiTaskflowFail() {
     "error: forge: tea not installed",
   ].join("\\n");
   return `echo '${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }], usage: { input: 1, output: 2 } } })}'
+echo '{"type":"agent_end"}'
 exit 0
 `;
 }
@@ -1180,8 +1182,9 @@ test("cmdRun with a happy-path mock pi spawns the right argv and writes a RunRec
       assert.equal(rec.jobId, "h");
       assert.equal(rec.exitCode, 0);
       assert.equal(rec.triggerKind, "external");
-      assert.equal(rec.tokens.input, 100);
-      assert.equal(rec.tokens.output, 50);
+      // Summed over the run's assistant messages.
+      assert.equal(rec.tokens.input, 142);
+      assert.equal(rec.tokens.output, 57);
       await withEnv(env, () => {
         const cat2 = catMod.loadCatalog();
         assert.ok(cat2.jobs[0].lastRun);
@@ -1289,7 +1292,7 @@ exit 0
       assert.match(args, /--mode rpc --no-session/);
       assert.doesNotMatch(args, / -p /);
       const stdin = readFileSync(join(env.__stubDir, "pi-args.log.stdin"), "utf8").trim();
-      assert.deepEqual(JSON.parse(stdin), { type: "prompt", message: "/tick run job1" });
+      assert.deepEqual(JSON.parse(stdin), { type: "prompt", message: "/tick run job1", streamingBehavior: "steer" });
     } finally {
       teardownEnv(env);
     }
@@ -1315,11 +1318,10 @@ test("cmdRun sends /tf jobs through constrained print mode", async () => {
 
       await withEnv(env, () => cmdRun(["tf"], { stdout: process.stdout as any, stderr: process.stderr as any }));
       const args = readStubLog(env, "pi-args.log").trim();
-      assert.match(args, /--mode json -p --no-session/);
-      assert.match(args, /--tools taskflow/);
-      assert.match(args, /"action":"run","name":"audit-arch-to-issues"/);
-      assert.match(args, /"force":"true"/);
-      assert.doesNotMatch(args, /--mode rpc/);
+      assert.equal(args, "-p --mode json --tools taskflow --no-session");
+      const stdin = readFileSync(join(env.__stubDir, "pi-args.log.stdin"), "utf8");
+      assert.match(stdin, /"action":"run","name":"audit-arch-to-issues"/);
+      assert.match(stdin, /"force":"true"/);
     } finally {
       teardownEnv(env);
     }
@@ -2032,6 +2034,7 @@ test("list --json includes runtime control fields", async () => {
 function mockPiRecordArgs() {
   return `echo "$@" >> "$LOG"
 cat > "$LOG.stdin"
+echo '{"type":"agent_end"}'
 exit 0
 `;
 }

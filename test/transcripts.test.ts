@@ -590,7 +590,7 @@ test("cmdShow renders the latest transcript in chat style with a run header", as
       await withEnv(env, () => cmdRun(["show1"], { stdout: process.stdout as any, stderr: process.stderr as any }));
       const out = await captureStdout(({ stdout, stderr }) => withEnv(env, () => cmdShow(["show1"], { stdout, stderr })));
       // Header carries run metadata: jobId, timestamp, runId, duration, tokens.
-      assert.match(out, /^── show1 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} · run [a-f0-9]{8} · \d+s · 1↑ 2↓ ──\n/);
+      assert.match(out, /^── show1 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} · run [a-f0-9]{8} · \d+s · 1↑ 2↓ · \$0\.0000 ──\n/);
       // Chat markers: '>' for user, '→' for assistant, indented thinking.
       assert.match(out, /\n> hi\n/);
       assert.match(out, /\n  brief thought\n/);

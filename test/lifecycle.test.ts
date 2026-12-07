@@ -73,7 +73,7 @@ import { writeFileSync, existsSync } from "node:fs";
 const d = spawn(process.execPath, ["-e", ${JSON.stringify(descSrc)}], { stdio: ["ignore", "inherit", "inherit"] });
 while (!existsSync(${JSON.stringify(pidFile)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 writeFileSync(${JSON.stringify(piPidFile)}, String(process.pid));
-${mode === "exit0" ? `writeFileSync(${JSON.stringify(doneFile)}, "1"); d.unref(); setTimeout(() => process.exit(0), 50);` : `setInterval(() => {}, 1000);`}
+${mode === "exit0" ? `console.log('{"type":"agent_end"}'); writeFileSync(${JSON.stringify(doneFile)}, "1"); d.unref(); setTimeout(() => process.exit(0), 50);` : `setInterval(() => {}, 1000);`}
 `, { mode: 0o755 });
   chmodSync(script, 0o755);
   const descPid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : null);

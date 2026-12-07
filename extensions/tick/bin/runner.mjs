@@ -931,7 +931,7 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
     child = spawnFn(executable, plan.args, {
       cwd: runCwd,
       stdio: [plan.stdin === "ignore" ? "ignore" : "pipe", "pipe", "pipe"],
-      env,
+      env: plan.env ? { ...env, ...plan.env } : env,
       // detached makes the child its own process-group leader, so /tick
       // kill (issue #47) can signal -child.pid to reach every descendant
       // the child itself spawned, not just the immediate pi process.
@@ -1163,7 +1163,7 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
         runId, jobId: job.id, triggerKind, startedAt, finishedAt,
         code, signal, spawnErr, killReason, transcriptWriteError,
         stderrBuf, finalText: rpc.getFinalText(), finalError: rpc.getFinalError(), effectiveModel,
-        usage: adapter.usage(rpc.getLastUsage()),
+        usage: rpc.getUsage(),
         transcriptPath, transcriptBytes, agent: adapter.id, taskflow: isTaskflow,
         errorFromFinalText: adapter.errorFallbackFromFinalText,
         finalErrorAuthoritative: typeof rpc.finalErrorIsAuthoritative === "function" && rpc.finalErrorIsAuthoritative(),

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { agentAdapter } from "../extensions/tick/bin/agents/index.mjs";
 import {
-  plan, createLifecycle, env as claudeEnv, usage, toChatEvents, summarizeDenials, NO_RESULT_ERROR, CLAUDE_BASE_ARGS,
+  plan, createLifecycle, toChatEvents, summarizeDenials, NO_RESULT_ERROR, CLAUDE_POLICY_ARGS,
 } from "../extensions/tick/bin/agents/claude.mjs";
 import { augmentedPath, resolveAgentBinary } from "../extensions/tick/bin/bin-resolve.mjs";
 import { runJob } from "../extensions/tick/bin/runner.mjs";
@@ -45,7 +45,8 @@ test("claude adapter: registered with its static facts", () => {
 
 test("claude adapter: plan sends the prompt on stdin with the fixed flags; only the job's --model applies", () => {
   assert.deepEqual(plan({ prompt: "hello", model: "sonnet" }, { defaultModel: "pi-default" }), {
-    args: [...CLAUDE_BASE_ARGS, "--model", "sonnet"], stdin: "prompt", prompt: "hello", effectiveModel: "sonnet",
+    args: ["-p", "--output-format", "stream-json", "--verbose", ...CLAUDE_POLICY_ARGS, "--model", "sonnet", "--no-session-persistence"],
+    stdin: "prompt", prompt: "hello", env: {}, effectiveModel: "sonnet",
   });
   const p = plan({ prompt: "hello" }, { defaultModel: "pi-default" });
   assert.equal(p.effectiveModel, null);
@@ -57,19 +58,23 @@ test("claude adapter: plan sends the prompt on stdin with the fixed flags; only 
   assert.ok(!plan({ prompt: "-x @README.md" }, {}).args.includes("-x @README.md"));
 });
 
-test("claude adapter: a leading '/' gets a space so the CLI does not swallow it as a slash command", () => {
+test("claude adapter: a leading '/', '-' or '@' gets a space so the CLI does not swallow it as a slash command", () => {
   assert.equal(plan({ prompt: "/help me" }, {}).prompt, " /help me");
+  assert.equal(plan({ prompt: "-x" }, {}).prompt, " -x");
+  assert.equal(plan({ prompt: "@file" }, {}).prompt, " @file");
   assert.equal(plan({ prompt: "{{when.stdout}} done" }, { whenStdout: "/danger" }).prompt, " /danger done");
   assert.equal(plan({ prompt: "check {{when.stdout}}" }, { whenStdout: "x" }).prompt, "check x");
   assert.equal(plan({ prompt: "a/b" }, {}).prompt, "a/b");
 });
 
-test("claude adapter: env strips Claude Code's nesting variables and copies the rest", () => {
-  const base = { CLAUDECODE: "1", AI_AGENT: "claude-code", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SSE_PORT: "1", CLAUDE_CONFIG_DIR: "/c", PATH: "/bin" };
-  const out = claudeEnv(base);
-  assert.deepEqual(out, { CLAUDE_CONFIG_DIR: "/c", PATH: "/bin" });
+test("claude adapter: env strips Claude Code's nesting variables, keeps its logins and copies the rest", () => {
+  const base = {
+    CLAUDECODE: "1", AI_AGENT: "claude-code", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SSE_PORT: "1", CLAUDE_CONFIG_DIR: "/c", PATH: "/bin",
+    CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_USE_BEDROCK: "1",
+  };
+  const out = agentAdapter("claude").env(base);
+  assert.deepEqual(out, { CLAUDE_CONFIG_DIR: "/c", PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CODE_USE_BEDROCK: "1", GIT_TERMINAL_PROMPT: "0" });
   assert.equal(base.CLAUDECODE, "1", "input untouched");
-  assert.equal(agentAdapter("claude").env, claudeEnv);
 });
 
 test("claude lifecycle: a successful run with tool use (fixture success-tool)", () => {
@@ -78,12 +83,11 @@ test("claude lifecycle: a successful run with tool use (fixture success-tool)", 
   assert.equal(rpc.getFinalError(), null);
   assert.equal(rpc.finalErrorIsAuthoritative(), false);
   assert.deepEqual(rpc.getRetryFacts(), { toolEvidence: true, parseComplete: true, retryAllowed: false });
-  const u = usage(rpc.getLastUsage());
+  const u = rpc.getUsage();
   const raw = events("success-tool.jsonl").find((e) => e.type === "result");
   assert.equal(u.input, raw.usage.input_tokens + raw.usage.cache_creation_input_tokens + raw.usage.cache_read_input_tokens);
   assert.equal(u.output, raw.usage.output_tokens);
   assert.equal(u.cost, raw.total_cost_usd);
-  assert.equal(usage(null), null);
 });
 
 test("claude lifecycle: is_error with subtype success is a model error (fixture model-error)", () => {
@@ -95,7 +99,7 @@ test("claude lifecycle: is_error with subtype success is a model error (fixture 
 
 test("claude lifecycle: error_max_turns maps the subtype into the error (fixture max-turns)", () => {
   const rpc = replay("max-turns.jsonl");
-  assert.equal(rpc.getFinalError(), "error_max_turns: max turns reached: Reached maximum number of turns (1)");
+  assert.equal(rpc.getFinalError(), "error_max_turns: Reached maximum number of turns (1)");
   assert.equal(rpc.getFinalText(), null);
   assert.equal(rpc.getRetryFacts().toolEvidence, true);
 });
@@ -109,14 +113,14 @@ test("claude lifecycle: a denied tool does not fail the run (fixture permission-
   // ...but it is named in an error the run fails with
   const failed = createLifecycle({}, {});
   failed.handleLine(JSON.stringify({ ...raw, subtype: "error_during_execution", is_error: true, result: "" }));
-  assert.match(failed.getFinalError(), /^error_during_execution: error during execution: permission denied: Bash/);
+  assert.equal(failed.getFinalError(), "error_during_execution: permission denied: Bash");
 });
 
 test("claude lifecycle: a stream without a result event fails; the last assistant text is the preview (fixture killed)", () => {
   const rpc = replay("killed.jsonl");
   assert.equal(rpc.getFinalError(), NO_RESULT_ERROR);
   assert.equal(rpc.finalErrorIsAuthoritative(), false);
-  assert.equal(rpc.getLastUsage(), null);
+  assert.equal(rpc.getUsage(), null);
   assert.equal(rpc.getRetryFacts().toolEvidence, true);
   const bad = createLifecycle({}, {});
   bad.handleLine("not json");
@@ -141,7 +145,7 @@ test("claude transcript: chat view shows tool calls, results and the final text 
   const denied = agentAdapter("claude").renderTranscript({ events: events("permission-denied.jsonl"), lines: [] });
   assert.match(denied, /\(permission denied: Bash \(curl/);
   const maxTurns = agentAdapter("claude").renderTranscript({ events: events("max-turns.jsonl"), lines: [] });
-  assert.match(maxTurns, /\(claude: error_max_turns: max turns reached/);
+  assert.match(maxTurns, /\(claude: error_max_turns: Reached maximum number of turns/);
   // --tail 1: only the last assistant message (the result note)
   const tail = agentAdapter("claude").renderTranscript({ events: events("permission-denied.jsonl"), lines: [], tailTurns: 1 });
   assert.ok(!tail.includes("→ Write:"));
@@ -195,7 +199,7 @@ test("claude runJob: success records tokens, costUsd and the final text; prompt 
     assert.equal(typeof r.costUsd, "number");
     assert.equal(readFileSync(join(dir, "stdin.txt"), "utf8"), " /look around");
     const argv = readFileSync(join(dir, "argv.txt"), "utf8").trim().split("\n");
-    assert.deepEqual(argv, [...CLAUDE_BASE_ARGS]);
+    assert.deepEqual(argv, ["-p", "--output-format", "stream-json", "--verbose", ...CLAUDE_POLICY_ARGS, "--no-session-persistence"]);
     const childEnv = readFileSync(join(dir, "env.txt"), "utf8");
     assert.doesNotMatch(childEnv, /^(CLAUDECODE|CLAUDE_CODE_X)=/m);
     const rec = JSON.parse(readFileSync(join(dir, "runs.jsonl"), "utf8").trim().split("\n").pop()!);
@@ -226,7 +230,7 @@ test("claude runJob: error_max_turns fails the run with the mapped subtype", asy
   const { job, options } = await claudeJob("cl-turns", "hi", "max-turns.jsonl", { exit: 1 });
   const r = await runJob(job, "manual", options);
   assert.equal(r.exitCode, 1);
-  assert.match(r.error, /^error_max_turns: max turns reached/);
+  assert.match(r.error, /^error_max_turns: Reached maximum number of turns/);
 });
 
 test("claude runJob: exit 0 without a result event fails", async () => {

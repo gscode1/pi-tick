@@ -324,7 +324,9 @@ test("the installed CLI carries @gscode1/agent-adapters: it runs with NODE_PATH 
     // The adapters' parsers and process helpers load from the bundled copy.
     const probe = `const { agents } = await import(${JSON.stringify(join(pkgDir, "dist", "index.js"))});
 const proc = await import(${JSON.stringify(join(pkgDir, "dist", "proc.js"))});
-process.stdout.write(String(typeof agents.pi.fold === "function" && typeof proc.killTree === "function"));`;
+await import(${JSON.stringify(join(data, "cli", "current", "agents", "index.mjs"))});
+const r = await import(${JSON.stringify(join(data, "cli", "current", "agents", "fold.mjs"))});
+process.stdout.write(String(typeof agents.pi.fold === "function" && typeof proc.killTree === "function" && typeof r.createFoldLifecycle === "function"));`;
     const p = spawnSync(process.execPath, ["--input-type=module", "-e", probe], { cwd: dir, env, encoding: "utf8" });
     assert.equal(p.status, 0, p.stderr);
     assert.equal(p.stdout, "true");
