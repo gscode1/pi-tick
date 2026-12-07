@@ -77,11 +77,12 @@ export function resolvePiPath() {
   return which("pi");
 }
 
-// An agent binary that is not pinned in the job (claude): the caller's PATH
-// first, then the PATH a scheduled run gets (augmentedPath), so `run` and
-// `doctor` find it the way the launchd/cron-fired run will.
-export function resolveAgentBinary(bin) {
-  return which(bin) ?? which(bin, augmentedPath());
+// An agent binary that is not pinned in the job (claude): `pathEnv` first,
+// then that PATH augmented the way a run augments it. A scheduled run's
+// `pathEnv` is the PATH baked into its plist/crontab entry, so `doctor` passes
+// that one to find the binary the way the launchd/cron-fired run will.
+export function resolveAgentBinary(bin, pathEnv = process.env.PATH || "") {
+  return which(bin, pathEnv) ?? which(bin, augmentedPath(pathEnv));
 }
 
 // Build a PATH for spawned children (and the launchd plist) that survives the

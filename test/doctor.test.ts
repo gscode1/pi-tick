@@ -195,10 +195,11 @@ test("cron: parseCronPaths round-trips quoted node and CLI paths", () => {
   assert.deepEqual(parseCronPaths(line), { nodePath: "/x/n%o'de", cliPath: "/c li/pi-tick.mjs", cwd: null });
 });
 
-test("launchd: parsePlistPaths reads node, CLI and cwd", () => {
+test("launchd: parsePlistPaths reads node, CLI, cwd and the baked PATH", () => {
   const job = { id: "a", cwd: "/w&d", schedule: { kind: "daily", value: { time: "09:00" } } };
-  const plist = renderPlist(job, { nodePath: "/n<ode", cliPath: "/cli", logsDir: "/l" });
-  assert.deepEqual(parsePlistPaths(plist), { nodePath: "/n<ode", cliPath: "/cli", cwd: "/w&d" });
+  const plist = renderPlist(job, { nodePath: "/n<ode", cliPath: "/cli", logsDir: "/l", envPath: "/a&b:/usr/bin", envVars: { PI_TICK_X: "1" } });
+  assert.deepEqual(parsePlistPaths(plist), { nodePath: "/n<ode", cliPath: "/cli", cwd: "/w&d", envPath: "/a&b:/usr/bin" });
+  assert.equal(parsePlistPaths(renderPlist(job, { nodePath: "/n", cliPath: "/cli", logsDir: "/l" })).envPath, null);
 });
 
 test("cron: status fingerprint matches what register returned, and detects edits", async () => {
