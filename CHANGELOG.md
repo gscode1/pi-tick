@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-07
+
 ### Fixed
 - cron: the baked `PATH` and `PI_TICK_*` overrides moved from the crontab line into `<data>/cron-env/<id>.sh`, which the line sources. With a long `PATH` the line exceeded Debian cron's 1000-character limit and `enable` failed with "command too long". Re-enable cron jobs to pick this up.
 - `list`/`kill` and the overlap check no longer mistake a live run for a dead one when they run with another `TZ` than the runner (process start times are now compared in UTC); a false `orphaned` record was logged and a second run could start.
