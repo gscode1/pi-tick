@@ -339,6 +339,33 @@ test("extension: tick_create for weekly persists schedule (and stays a draft)", 
   });
 });
 
+test("extension: tick_create for cron persists normalized expression and rejects missing expr", async () => {
+  await withCatalog([], async (_env, dataDir) => {
+    const ext = await loadExtension();
+    const fake = makeFakePi();
+    ext.default(fake as any);
+    const tool = fake.tools.get("tick_create")!;
+    const ok = await tool.execute!("c1", {
+      jobId: "cr", prompt: "cron job", cwd: "/tmp",
+      scheduleKind: "cron",
+      scheduleValue: { expr: " 0   8-22 * * 1-5 " },
+    });
+    assert.notEqual(ok.isError, true);
+    const job = readCatalog(dataDir).jobs.find((j) => j.id === "cr");
+    assert.ok(job, "job cr was created");
+    assert.deepEqual(job.schedule, { kind: "cron", value: { expr: "0 8-22 * * 1-5" } });
+    assert.equal(job.enabled, false);
+
+    const missing = await tool.execute!("c2", {
+      jobId: "cr-bad", prompt: "cron job", cwd: "/tmp",
+      scheduleKind: "cron",
+      scheduleValue: {},
+    });
+    assert.equal(missing.isError, true);
+    assert.match(missing.content[0].text, /--kind cron requires --cron/);
+  });
+});
+
 test("extension: tick_create reports core validation errors via isError: true", async () => {
   await withCatalog([], async () => {
     const ext = await loadExtension();

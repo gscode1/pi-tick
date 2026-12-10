@@ -100,12 +100,13 @@ Flags for `add`:
   must use the `=` form, `--prompt='--foo bar'`; otherwise `--foo` is read as a
   flag. Prompts starting with `-` or `@` reach pi unchanged (#41).
 - `--cwd <abs path>` — required, must exist
-- `--kind interval|daily|weekly|once` — required
+- `--kind interval|daily|weekly|once|cron` — required (or omit it and pass `--cron`)
 - `--minutes N --seconds N` — for `interval` (min total 5s; see "Interval support" below)
 - `--offset-minutes N --offset-seconds N` — optional phase for `interval` (see "Interval support")
 - `--at ISO-8601` — for `once`; absolute future timestamp with `:00` seconds (an optional `.000` is accepted; other fractional seconds are not)
 - `--time HH:MM` — for `daily` and `weekly` (24h)
 - `--days mon,wed,fri` — for `weekly` (comma-separated, case-insensitive)
+- `--cron "<5-field expr>"` — for `cron` (see [Cron expressions](#cron-expressions)); implies `--kind cron`
 - `--model <id>` — optional, passed to `pi` / `claude` / `agy` as `--model` (rejected for command jobs)
 - `--agent pi|command|claude|agy` — optional, default `pi`; see [Agents](#agents) and [Command jobs](#command-jobs---agent-command). CLI-only.
 - `--on-complete <abs path>` — optional executable run after each run; see [Completion hook](#completion-hook---on-complete). CLI-only.
@@ -116,7 +117,7 @@ Flags for `add`:
 - `--worktree-dir <abs path>` — optional, with `--isolate`: root for this job's worktrees.
 - `--setup "<shell cmd>"` — optional, with `--isolate`: prepares each fresh worktree (`npm ci`, copy `.env`).
 - `--setup-timeout SECONDS` — optional, with `--setup`; default 300.
-- `--retries N` — optional, `0`–`5` (default `0`, off): re-run a failed attempt that cannot have changed anything; `daily`, `weekly` and `once` jobs only. See [Retries](#retries---retries). CLI-only.
+- `--retries N` — optional, `0`–`5` (default `0`, off): re-run a failed attempt that cannot have changed anything; `daily`, `weekly`, `cron` and `once` jobs only. See [Retries](#retries---retries). CLI-only.
 - `--retry-delay <dur>` — optional, with `--retries`: wait before the first retry, `1s`–`1h` (`30s`, `5m`, `1h`); default `30s`, doubled per retry up to 1h.
 - `--enabled` — also register the schedule (launchd plist / crontab entry) in the same call
 
@@ -529,7 +530,7 @@ Argument completion works for all of these.
 
 | Tool | Args | Returns |
 |---|---|---|
-| `tick_create` | `jobId, prompt, cwd, scheduleKind, scheduleValue, enabled?, model?, timeoutMs?, idleTimeoutMs?, maxOutputBytes?, killGraceMs?` | The new job (JSON). `scheduleKind=once` uses `scheduleValue.at`; interval/daily/weekly remain recurring. |
+| `tick_create` | `jobId, prompt, cwd, scheduleKind, scheduleValue, enabled?, model?, timeoutMs?, idleTimeoutMs?, maxOutputBytes?, killGraceMs?` | The new job (JSON). `scheduleKind=once` uses `scheduleValue.at`; `scheduleKind=cron` uses `scheduleValue.expr`; interval/daily/weekly remain recurring. |
 | `tick_list` | — | The catalog as a JSON array. |
 | `tick_delete` | `jobId` | Confirmation. |
 
@@ -587,7 +588,7 @@ all use the same installer (`extensions/tick/install-bundle.mjs`).
 - **The Mac will not wake from sleep for a scheduled fire.** launchd has
   no wake-the-machine flag. What happens to a missed fire depends on the
   schedule kind:
-  - `daily`, `weekly`, `once` and calendar-form intervals use
+  - `daily`, `weekly`, `once`, `cron` and calendar-form intervals use
     `StartCalendarInterval`. A fire that falls while the Mac is asleep
     runs **once when it wakes**; several missed fires are coalesced into
     one. One-shot jobs more than 24h late are not run (see
@@ -625,6 +626,50 @@ With an offset launchd gets `StartCalendarInterval` only (never together
 with `StartInterval`). Without an offset launchd jobs count from load/last
 run, so the "next fire" shown is an approximation; calendar-form jobs show
 the real next wall-clock time.
+
+### Cron expressions
+
+`--kind cron` takes a standard 5-field cron expression — minute, hour,
+day-of-month, month, day-of-week — for schedules the simpler kinds cannot
+express, like weekday hour windows:
+
+```sh
+pi-tick add meeting-followup --prompt "..." --cwd ~/project \
+  --cron "0 8-22 * * 1-5" --enabled   # weekdays, hourly 08:00–22:00
+```
+
+| Example | Meaning |
+|---|---|
+| `0 8-22 * * 1-5` | weekdays, every hour 08:00–22:00 |
+| `0 */3 * * *` | every 3 hours (00:00, 03:00, ...) |
+| `0 */3 * * 1-5` | every 3 hours on weekdays |
+| `30 9 * * 1-5` | weekdays at 09:30 |
+| `0 10,14,17 * * 1-5` | weekdays at 10:00, 14:00, 17:00 |
+| `30 9,14 * * 1,3,5` | Mon/Wed/Fri at 09:30 and 14:30 |
+
+Each field accepts `*`, a single value, a comma list, a range `a-b`, and
+steps `*/n` or `a-b/n`. Values are numeric only (1–2 digits, no `MON`/`JAN`
+names; steps must be within `1..max` of the field); a single value with a step
+must be written as a range (`5/15` → `5-59/15`). Weekday `0` and `7` both mean
+Sunday and deduplicate. Ranges must not wrap (`5-1` is rejected), and
+expressions that can never fire (e.g. `0 0 31 2 *`, Feb 31) are rejected at
+add time.
+
+Day-of-month / day-of-week follow standard (Vixie) cron semantics: when
+**both** fields are restricted (neither starts with `*`), a day matches when
+**either** matches — `0 9 13 * 5` fires on the 13th **and** every Friday.
+When one starts with `*` (including `*/n`), the two fields are **ANDed**:
+a plain `*` matches every day, while `*/n` keeps its stepped values, so on the
+cron backend `0 9 */2 * 5` fires on odd-numbered Fridays only.
+
+On launchd the expression expands to `StartCalendarInterval` entries
+(`0 8-22 * * 1-5` → 5 weekdays × 15 hours = 75 dicts); full-range fields
+become wildcards. Expansions beyond **1024 entries** are rejected at add
+time — narrow the fields instead — as are intersections of a `*/n` day step
+with a restricted other day field (such as `0 9 */2 * 5`), since launchd's
+`StartCalendarInterval` always ORs `Day` and `Weekday`. On the cron backend
+the expression is written to the crontab unchanged. `pi-tick list` displays
+the expression and computes the real next fire from it.
 
 ### Linux (cron)
 
@@ -773,7 +818,7 @@ after changing them.
 - `id` — `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`. Used as the plist label suffix.
 - `prompt` — non-empty, ≤ 16 KB.
 - `cwd` — absolute path; must exist at create-time.
-- `schedule` — one of `interval` (≥ 5s on launchd, ≥ 60s on cron), `daily` (HH:MM), `weekly` (days + HH:MM), `once` (ISO-8601 `at`).
+- `schedule` — one of `interval` (≥ 5s on launchd, ≥ 60s on cron), `daily` (HH:MM), `weekly` (days + HH:MM), `cron` (5-field `expr`), `once` (ISO-8601 `at`).
 - `enabled` — boolean. **Default `false` on `add`.**
 - `model` — optional; passed to `pi` as `--model`.
 - `piPath` — internal; set by `enable` after resolving `which pi`.
