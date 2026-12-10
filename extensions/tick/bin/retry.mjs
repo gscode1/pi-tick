@@ -13,7 +13,7 @@ export const RETRY_DELAY_MIN_MS = 1_000;
 export const RETRY_DELAY_MAX_MS = 60 * 60 * 1000;
 
 // Schedule kinds that may retry. An interval job's next fire is its retry.
-export const RETRY_KINDS = ["daily", "weekly", "once"];
+export const RETRY_KINDS = ["daily", "weekly", "once", "cron"];
 
 // `--retries`: a plain integer 0..RETRY_MAX (0 = off).
 export function parseRetries(raw) {

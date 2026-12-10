@@ -51,6 +51,63 @@ function withIsolatedEnv<T>(dataDir: string, plistDir: string, fn: () => T | Pro
   });
 }
 
+macOnly("launchd-integration: cron schedule adds a lint-clean 75-entry plist that loads", async () => {
+  const base = mkdtempSync(join(tmpdir(), "pi-tick-cron-smoke-"));
+  const dataDir = join(base, "data");
+  const plistDir = join(base, "agents");
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(plistDir, { recursive: true });
+  const installed = await installBundle({ dataDir });
+  assert.ok(installed.ok, `install failed: ${(installed as any).reason}`);
+  const stableCli = join(dataDir, "pi-tick.mjs");
+
+  const jobId = uniqueId();
+  try {
+    await withIsolatedEnv(dataDir, plistDir, () => {
+      const stubDir = join(base, "stubs");
+      mkdirSync(stubDir, { recursive: true });
+      writeFileSync(join(stubDir, "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      chmodSync(join(stubDir, "pi"), 0o755);
+      writeFileSync(join(stubDir, "node"), `#!/bin/sh\necho fake\n`, { mode: 0o755 });
+      chmodSync(join(stubDir, "node"), 0o755);
+      process.env.PATH = `${stubDir}${delimiter}${process.env.PATH}`;
+      const res = sh(process.execPath, [stableCli, "add", jobId, "--prompt", "echo hi", "--cwd", tmpdir(), "--cron", "0 8-22 * * 1-5", "--enabled"]);
+      if (res.status !== 0) throw new Error(`add --cron --enabled failed: ${res.stdout} ${res.stderr}`);
+    });
+
+    const pp = join(plistDir, `dev.pi.tick.${jobId}.plist`);
+    assert.ok(existsSync(pp), `plist exists at ${pp}`);
+    // The plist must be structurally valid for launchd.
+    const lint = sh("plutil", ["-lint", pp]);
+    assert.equal(lint.status, 0, `plutil -lint: ${lint.stdout} ${lint.stderr}`);
+    // Exactly 5 weekdays x 15 hours, no duplicates, no StartInterval.
+    const plist = readFileSync(pp, "utf8");
+    assert.ok(!plist.includes("<key>StartInterval</key>"));
+    const dicts = [...plist.matchAll(/<dict>\s*<key>Weekday<\/key>\s*<integer>(\d+)<\/integer>\s*<key>Hour<\/key>\s*<integer>(\d+)<\/integer>\s*<key>Minute<\/key>\s*<integer>(\d+)<\/integer>\s*<\/dict>/g)];
+    assert.equal(dicts.length, 75);
+    const seen = new Set(dicts.map((m) => `${m[1]}:${m[2]}:${m[3]}`));
+    assert.equal(seen.size, 75);
+    for (let wd = 1; wd <= 5; wd++) for (let h = 8; h <= 22; h++) assert.ok(seen.has(`${wd}:${h}:0`), `missing ${wd}:${h}`);
+
+    const printRes = sh("launchctl", ["print", `gui/${process.getuid()}/dev.pi.tick.${jobId}`], { env: { LAUNCHD_PRINT_DISABLE_BUFFER: "1" } });
+    assert.ok(!/Could not find service/.test(printRes.stderr + printRes.stdout), `service should be loaded; got: ${printRes.stderr}`);
+
+    await withIsolatedEnv(dataDir, plistDir, () => {
+      const res = sh(process.execPath, [stableCli, "disable", jobId]);
+      if (res.status !== 0) throw new Error(`disable failed: ${res.stdout} ${res.stderr}`);
+    });
+    assert.ok(!existsSync(pp), "plist unlinked after disable");
+  } finally {
+    try {
+      await withIsolatedEnv(dataDir, plistDir, () => {
+        sh(process.execPath, [stableCli, "delete", jobId]);
+      });
+    } catch { /* */ }
+    try { sh("launchctl", ["bootout", `gui/${process.getuid()}/dev.pi.tick.${jobId}`]); } catch { /* */ }
+    try { rmSync(base, { recursive: true, force: true }); } catch { /* */ }
+  }
+});
+
 macOnly("launchd-integration: add --enabled creates a loaded plist, then disable/delete cleans up", async () => {
   // Use unique data + plist dirs so we never touch the real user's data.
   const base = mkdtempSync(join(tmpdir(), "pi-tick-smoke-"));

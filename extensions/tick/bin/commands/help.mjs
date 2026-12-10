@@ -10,10 +10,10 @@ Minimum interval: ${getMinIntervalSeconds()}s (cron cannot express sub-minute)
 
 
 Usage:
-  pi-tick add <id> --prompt "..." --cwd <path> --kind <interval|daily|weekly|once> \\
+  pi-tick add <id> --prompt "..." --cwd <path> --kind <interval|daily|weekly|once|cron> \\
                    [--minutes N] [--seconds N] [--at ISO-8601] \\
                    [--offset-minutes N] [--offset-seconds N] \\
-                   [--time HH:MM] [--days mon,wed,fri] \\
+                   [--time HH:MM] [--days mon,wed,fri] [--cron "<5-field expr>"] \\
                    [--agent pi|command|claude|agy] [--model <id>] [--on-complete <abs path>] [--enabled] \\
                    [--when "<shell cmd>"] [--when-timeout SECONDS] \\
                    [--isolate worktree --base <ref> [--worktree-dir <abs path>] \\
@@ -38,6 +38,20 @@ Usage:
 Interval offsets (--offset-minutes) need whole minutes smaller than the
 interval, on a divisor of 60 minutes or an hour count dividing 24 (e.g. 2h +1h).
 cron also needs one of those for plain intervals; launchd accepts any >= 5s.
+
+--kind cron takes a standard 5-field expression (minute hour day-of-month
+month day-of-week). Each field: *, a value, a list (a,b), a range (a-b),
+or a step (*/n, a-b/n); numeric only. Weekday 0 or 7 = Sunday. When both
+day-of-month and day-of-week are restricted, either matches (OR); when one
+starts with * (incl. */n), the two are ANDed, as in standard cron.
+--cron alone implies --kind cron. Examples:
+  --cron "0 8-22 * * 1-5"     weekdays, hourly 08:00-22:00
+  --cron "0 */3 * * *"        every 3 hours
+  --cron "30 9 * * 1-5"       weekdays at 09:30
+  --cron "0 10,14,17 * * 1-5" weekdays at 10:00, 14:00, 17:00
+On launchd the expression expands to StartCalendarInterval entries
+(max 1024; wider expressions and */n day-step intersections with the
+other day field, which launchd cannot AND, are rejected at add time).
 
 Jobs are disabled by default; pass --enabled to schedule them.
 
@@ -71,7 +85,7 @@ receives them, and "show <id> --diff" prints the diff. A run whose worktree or
 setup fails is recorded as "worktree_failed" / "setup_failed" without running
 the agent. Branches are never deleted by pi-tick.
 
---retries N (0-5, default 0; daily, weekly and once jobs only) re-runs a
+--retries N (0-5, default 0; daily, weekly, cron and once jobs only) re-runs a
 failed attempt inside the same run after --retry-delay (1s-1h, default 30s,
 doubled per retry up to 1h). Only attempts that cannot have changed anything
 are retried: the agent never started, or a pi run that failed without a single

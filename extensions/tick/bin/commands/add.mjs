@@ -16,7 +16,7 @@ import { parseFlags, flagString, flagOptionalString, flagOptionalU32 } from "../
 import { fail } from "../errors.mjs";
 import { PiTickError } from "../catalog.mjs";
 import { validateId, validatePrompt, validateCwd, validateExecutable, validateWhen, parseWhenTimeout, validateIsolation, validateRetry } from "../validate.mjs";
-import { buildSchedule, KIND_INTERVAL, KIND_DAILY, KIND_WEEKLY, KIND_ONCE } from "../schedule.mjs";
+import { buildSchedule, KIND_INTERVAL, KIND_DAILY, KIND_WEEKLY, KIND_ONCE, KIND_CRON } from "../schedule.mjs";
 import { cmdEnableInternal } from "./enable.mjs";
 
 // `scheduleOpts` is in the shape `buildSchedule` already consumes (the same
@@ -40,6 +40,8 @@ export function scheduleOptsFromScheduleValue(kind, scheduleValue) {
     if (Array.isArray(sv.days) && sv.days.length > 0) opts.days = sv.days.join(",");
   } else if (kind === KIND_ONCE) {
     if (sv.at != null) opts.at = sv.at;
+  } else if (kind === KIND_CRON) {
+    if (sv.expr != null) opts.cron = sv.expr;
   }
   return opts;
 }
@@ -189,13 +191,16 @@ export async function createTick(params, { stdout = process.stdout, stderr = pro
 }
 
 export async function cmdAdd(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv, { flags: ["prompt","cwd","kind","enabled","model","agent","on-complete","when","when-timeout","isolate","base","worktree-dir","setup","setup-timeout","retries","retry-delay","timeout-ms","idle-timeout-ms","max-output-bytes","kill-grace-ms","minutes","seconds","offset-minutes","offset-seconds","time","days","at"], positionals: 1 });
+  const flags = parseFlags(argv, { flags: ["prompt","cwd","kind","enabled","model","agent","on-complete","when","when-timeout","isolate","base","worktree-dir","setup","setup-timeout","retries","retry-delay","timeout-ms","idle-timeout-ms","max-output-bytes","kill-grace-ms","minutes","seconds","offset-minutes","offset-seconds","time","days","at","cron"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`add requires a job id`, 2);
   const id = pos[0];
   const prompt = flagString(flags, "prompt");
   const cwd = flagString(flags, "cwd");
-  const kind = flagString(flags, "kind");
+  // `--cron "<expr>"` alone implies --kind cron; an explicit different kind
+  // with --cron is a mistake worth surfacing rather than silently ignoring.
+  const kind = flags.kind === undefined && flags.cron !== undefined ? KIND_CRON : flagString(flags, "kind");
+  if (flags.cron !== undefined && kind !== KIND_CRON) fail(`--cron requires --kind cron (got --kind ${kind})`, 2);
   const enabled = flags.enabled === true || flags.enabled === "true";
   const model = flagOptionalString(flags, "model");
   const agent = flagOptionalString(flags, "agent");
@@ -214,8 +219,13 @@ export async function cmdAdd(argv, { stdout = process.stdout, stderr = process.s
   const retryDelay = flags["retry-delay"];
   // A bare value flag becomes `true`, which downstream validators would
   // coerce (Number(true) === 1) or stringify; reject it up front.
-  for (const name of ["minutes", "seconds", "offset-minutes", "offset-seconds", "time", "days", "at"]) {
+  for (const name of ["minutes", "seconds", "offset-minutes", "offset-seconds", "time", "days", "at", "cron"]) {
     if (flags[name] === true) fail(`--${name} requires a value`, 2);
+  }
+  if (kind === KIND_CRON) {
+    for (const other of ["minutes", "seconds", "offset-minutes", "offset-seconds", "time", "days", "at"]) {
+      if (flags[other] !== undefined) fail(`--${other} cannot be combined with --kind cron / --cron`, 2);
+    }
   }
 
   await createTick({
