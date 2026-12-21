@@ -280,6 +280,10 @@ executable after every run of the job, in the job's cwd, with the run record
   block `pi-tick kill` or the next run.
 - It never changes the run's recorded outcome. It is killed with its process
   group after 30s.
+- SIGTERM/SIGINT to the runner while the callback is running kills it too
+  (`on-complete: terminated` in its log). When the signal ended the run itself,
+  the callback still starts and the runner waits for it before exiting; a
+  second signal kills it.
 - The path must exist and be executable when the job is added.
 - `pi-tick run --manual` waits for it before exiting and, if it is still
   running after a second, says so on stderr.
