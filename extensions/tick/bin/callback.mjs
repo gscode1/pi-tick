@@ -5,7 +5,8 @@
 // <logsDir>/<jobId>.callback.log, which pruneLogs ages out and rotates like
 // the scheduler logs. A callback never retries the job or changes its
 // recorded outcome; it is killed (with its process group) after
-// CALLBACK_TIMEOUT_MS. When the job has a `--when` guard that passed, its
+// CALLBACK_TIMEOUT_MS, or when `signal` aborts (the runner is being
+// terminated). When the job has a `--when` guard that passed, its
 // stdout is in the callback's environment as PI_TICK_WHEN_STDOUT. For a
 // worktree-isolated job (`--isolate worktree`) the record carries `branch` and
 // `diffstat`, and PI_TICK_WORKTREE (already removed by then) and
@@ -23,9 +24,9 @@ export function callbackLogPath(logsDir, jobId) {
   return join(logsDir, `${jobId}.callback.log`);
 }
 
-// Resolves once the callback has exited, failed to start, or timed out.
-// Never rejects.
-export function runCallback(job, record, { logsDir, stderr = process.stderr, timeoutMs = CALLBACK_TIMEOUT_MS, spawnFn = spawn, whenStdout = null, extraEnv = {} } = {}) {
+// Resolves once the callback has exited, failed to start, timed out, or was
+// aborted. Never rejects.
+export function runCallback(job, record, { logsDir, stderr = process.stderr, timeoutMs = CALLBACK_TIMEOUT_MS, spawnFn = spawn, whenStdout = null, extraEnv = {}, signal = null } = {}) {
   if (!job.onComplete || !logsDir) return Promise.resolve(null);
   const logPath = callbackLogPath(logsDir, job.id);
   let fd;
@@ -61,17 +62,21 @@ export function runCallback(job, record, { logsDir, stderr = process.stderr, tim
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       try { writeSync(fd, `on-complete: ${status}\n`); } catch { /* ignore */ }
       try { closeSync(fd); } catch { /* ignore */ }
       resolve(status);
     };
-    const timer = setTimeout(() => {
+    const kill = (status) => {
       try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
-      finish("timeout");
-    }, timeoutMs);
+      finish(status);
+    };
+    const onAbort = () => kill("terminated");
+    const timer = setTimeout(() => kill("timeout"), timeoutMs);
+    signal?.addEventListener("abort", onAbort);
     child.stdin?.on("error", () => {});
     child.on("error", (err) => finish(err.message));
-    child.on("exit", (code, signal) => finish(signal ? `killed by ${signal}` : `exit ${code}`));
+    child.on("exit", (code, sig) => finish(sig ? `killed by ${sig}` : `exit ${code}`));
     child.stdin?.end(JSON.stringify(record) + "\n");
   });
 }
