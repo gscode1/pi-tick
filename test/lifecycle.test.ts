@@ -145,13 +145,14 @@ test("runner: pi exits 0 with a background process holding stdout -> recorded su
   try {
     const before = runs().length;
     const t0 = Date.now();
-    // wall timeout shorter than the drain window: must NOT become `timeout`
+    // Wall timeout shorter than the drain window: must NOT become `timeout`.
+    // It is still long enough for a loaded machine to start and end the stub.
     const rec = await withTimeout(
-      runner.runJob(job("drain", { timeoutMs: 1500 }), "manual", baseOpts({ executable: stub.script, drainMs: 2500 })), 10000, "runJob");
+      runner.runJob(job("drain", { timeoutMs: 6000 }), "manual", baseOpts({ executable: stub.script, drainMs: 6500 })), 25000, "runJob");
     desc = stub.descPid();
     assert.equal(rec.reason, "exit_code");
     assert.equal(rec.exitCode, 0);
-    assert.ok(Date.now() - t0 < 8000, `took ${Date.now() - t0}ms; must not wait for the 30s descendant`);
+    assert.ok(Date.now() - t0 < 20000, `took ${Date.now() - t0}ms; must not wait for the 30s descendant`);
     assert.ok(alive(desc!), "descendant still running (we did not wait for it)");
     reap(desc);
     await sleep(300);

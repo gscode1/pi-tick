@@ -1063,3 +1063,27 @@ test("delete on cron removes a leftover crontab entry of a catalog-disabled job"
     }
   });
 });
+
+test("disable removes a leftover scheduler entry of a catalog-disabled job, once", async () => {
+  await withTempDir(async (dir) => {
+    const file = join(dir, "crontab.txt");
+    const env = setupEnv({ dataDir: join(dir, "data"), plistDir: join(dir, "agents") });
+    makeCountingCrontabStub(env, file);
+    try {
+      const out: string[] = [];
+      const sink = { write: (s: string) => { out.push(s); return true; } } as any;
+      await withEnv({ ...env, ...BACKEND_ENV }, async () => {
+        await cmdAdd(["stuck", "--prompt", "true", "--agent", "command", "--cwd", "/tmp", "--kind", "daily", "--time", "09:00"], { stdout: sink, stderr: sink });
+        // `enable` registered the entry but could not save the catalog.
+        assert.ok((await cronBackend.register(DAILY_JOB("stuck") as any, COPTS(dir))).ok);
+        assert.equal(await cmdDisable(["stuck"], { stdout: sink, stderr: sink }), 0);
+        assert.equal(cronBackend.status("stuck").registered, false);
+        assert.match(out.at(-1)!, /removed its leftover cron entry/);
+        assert.equal(await cmdDisable(["stuck"], { stdout: sink, stderr: sink }), 0);
+        assert.equal(out.at(-1), "job 'stuck' is already disabled\n");
+      });
+    } finally {
+      teardownEnv(env);
+    }
+  });
+});
