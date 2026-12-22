@@ -751,6 +751,11 @@ the job consumed and disables it before starting Pi, so duplicate or stale
 invocations cannot run the prompt again. Manual runs (allowed even after
 consumption) do not consume or re-enable the schedule. Failed external runs remain consumed by design.
 
+Add one-shot jobs from a shell whose time zone is the system's. The calendar
+fields are computed in the shell's `TZ`, while launchd and cron fire in the
+system time zone, so with a different `TZ` the job fires at the wrong time or
+is skipped.
+
 ## Backends
 
 `pi-tick` dispatches to one of two backends based on `process.platform`:

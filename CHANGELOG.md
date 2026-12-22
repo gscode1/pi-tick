@@ -13,9 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - agy jobs: the run's transcript and tool output are now deleted after the run. `agy conversations clean` leaves them in `~/.gemini/antigravity-cli/brain/<id>`, so pi-tick removes that directory too (#115).
+- `disable` on an already-disabled job removes a scheduler entry that is still registered (for example when `enable` registered the job but could not save the catalog). It used to report "already disabled" and leave the entry firing for nothing.
 
 ### Documentation
 - agy runs hooks, MCP servers and plugins from the job's checkout (`.agents/`) without a trust prompt, and has no option to disable it. The README now says to use agy jobs only on repos you trust (#116).
+- One-shot schedules: a `TZ` that differs from the system time zone is not supported (#103).
 
 ## [0.5.1] - 2026-12-22
 
