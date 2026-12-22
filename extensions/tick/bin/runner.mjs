@@ -479,6 +479,21 @@ async function finishRun(job, record, { ownerId, iso = null, transcriptPath = nu
   }, callback ? callback(record) : Promise.resolve(null));
 }
 
+// runCallback as a live run: the callback is detached and its time limit is a
+// timer in this process, so if a signal took the runner down by the default
+// action the callback would be left running with no limit.
+function runLiveCallback(job, record, options) {
+  const abort = new AbortController();
+  const finished = runCallback(job, record, { ...options, signal: abort.signal });
+  const handle = { terminate: () => abort.abort(), finished };
+  liveRuns.add(handle);
+  syncSignalHandlers();
+  return finished.finally(() => {
+    liveRuns.delete(handle);
+    syncSignalHandlers();
+  });
+}
+
 // Records a run that ended before any agent was spawned (guard skip/failure,
 // worktree/setup failure). No agent attempt was made, so it carries no
 // retry-chain fields.
@@ -596,7 +611,7 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
     };
     if (agent !== "pi") record.agent = agent;
     const extraEnv = isolationEnv(job, wt && wt.ok ? wt.dir : null);
-    return { ok: false, result: await recordWithoutAgent(job, record, options, () => runCallback(job, record, { logsDir: options.logsDir, stderr, whenStdout, extraEnv })) };
+    return { ok: false, result: await recordWithoutAgent(job, record, options, () => runLiveCallback(job, record, { logsDir: options.logsDir, stderr, whenStdout, extraEnv })) };
   };
   try {
     wt = await createWorktree(job, { runId, root });
@@ -881,7 +896,7 @@ async function runJobInner(job, trigger, options) {
 
     return await finishRun(job, final.record, {
       ownerId: chainId, iso, transcriptPath: final.transcriptPath, transcriptBytes: final.transcriptBytes, options,
-      callback: (record) => runCallback(job, record, { logsDir, stderr, whenStdout, extraEnv: isoEnv }),
+      callback: (record) => runLiveCallback(job, record, { logsDir, stderr, whenStdout, extraEnv: isoEnv }),
     });
   } finally {
     // Safety net: whatever happened above, a chain never leaves its slot held.
@@ -1211,8 +1226,8 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
 // opt-in: only the CLI entry (pi-tick.mjs) calls enableTerminationHandling().
 // When runJob runs in-process inside the user's pi session (the extension),
 // nothing is enabled and the session's own signal handling is untouched.
-// Even when enabled, the handlers exist only while at least one child is
-// running (syncSignalHandlers adds/removes them).
+// Even when enabled, the handlers exist only while at least one child (an
+// --on-complete callback included) is running (syncSignalHandlers adds/removes them).
 const liveRuns = new Set();
 let terminationEnabled = false;
 let terminating = false;
@@ -1223,10 +1238,14 @@ let installedHandlers = null;
 const TERMINATION_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 };
 
 function onTerminationSignal(sig) {
+  // A repeated signal also reaches a callback that started after the first.
+  for (const h of [...liveRuns]) h.terminate();
   if (terminating) return;
   terminating = true;
-  for (const h of [...liveRuns]) h.terminate();
-  Promise.all([...liveRuns].map((h) => h.finished)).finally(() => {
+  const allFinished = () => Promise.all([...liveRuns].map((h) => h.finished));
+  // Twice: a terminated run starts its --on-complete just before it finishes,
+  // and that callback (e.g. a failure notification) still gets its time.
+  allFinished().then(allFinished).finally(() => {
     process.exit(TERMINATION_EXIT_CODES[sig] ?? 143);
   });
 }

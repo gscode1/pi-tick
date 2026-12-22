@@ -2,12 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync, readFileSync, mkdirSync, existsSync, utimesSync } from "node:fs";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import { runJob, pruneLogs } from "../extensions/tick/bin/runner.mjs";
 import { runCallback, callbackLogPath } from "../extensions/tick/bin/callback.mjs";
 import { createTick } from "../extensions/tick/bin/commands/add.mjs";
 import { cleanupJobArtifacts } from "../extensions/tick/bin/catalog.mjs";
 import { waitForCallback } from "../extensions/tick/bin/commands/run.mjs";
 import { tempDir } from "./_helpers.ts";
+
+const CLI = fileURLToPath(new URL("../extensions/tick/bin/pi-tick.mjs", import.meta.url));
 
 const quiet = { write() { return true; } };
 
@@ -152,4 +157,49 @@ test("on-complete: a manual run says it is waiting for a slow callback; schedule
   await waitForCallback(Promise.resolve("exit 0"), { manual: true, stderr, noticeDelayMs: 10 });
   await waitForCallback(null, { manual: true, stderr });
   assert.deepEqual(out, []);
+});
+
+// A real `pi-tick run` process, so the signal takes its real default action
+// when no handler is installed.
+async function startRun(id: string, prompt: string, cbBody: string) {
+  const { dir, logsDir } = setup(id);
+  await createTick({ jobId: id, prompt, cwd: dir, agent: "command", onComplete: script(dir, "cb.sh", cbBody),
+    scheduleKind: "daily", scheduleOpts: { time: "09:00" } }, { stdout: quiet });
+  const runner = spawn(process.execPath, [CLI, "run", id, "--manual"], { stdio: "ignore", env: process.env });
+  return { dir, runner, exited: once(runner, "exit"), log: callbackLogPath(logsDir, id) };
+}
+
+async function waitForFile(path: string) {
+  for (let i = 0; i < 500 && !existsSync(path); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(existsSync(path), `${path} appeared`);
+}
+
+test("on-complete: SIGTERM to the runner while the callback runs kills the callback", async () => {
+  const { dir, runner, exited, log } = await startRun("cbterm", "true", "touch started; sleep 2; touch survived");
+  await waitForFile(join(dir, "started"));
+  runner.kill("SIGTERM");
+  assert.deepEqual(await exited, [143, null]);
+  assert.match(readFileSync(log, "utf8"), /on-complete: terminated\n$/);
+  await new Promise((r) => setTimeout(r, 2300));
+  assert.equal(existsSync(join(dir, "survived")), false, "callback did not outlive the runner");
+});
+
+test("on-complete: the callback of a run ended by SIGTERM completes before the runner exits", async () => {
+  const { dir, runner, exited, log } = await startRun("runterm", "touch agent; sleep 30", "cat > record; sleep 0.5; touch cbdone");
+  await waitForFile(join(dir, "agent"));
+  runner.kill("SIGTERM");
+  assert.deepEqual(await exited, [143, null]);
+  assert.ok(existsSync(join(dir, "cbdone")));
+  assert.equal(JSON.parse(readFileSync(join(dir, "record"), "utf8")).reason, "terminated");
+  assert.match(readFileSync(log, "utf8"), /on-complete: exit 0\n$/);
+});
+
+test("on-complete: a second signal kills the callback of a terminated run", async () => {
+  const { dir, runner, exited, log } = await startRun("twice", "touch agent; sleep 30", "touch started; sleep 20");
+  await waitForFile(join(dir, "agent"));
+  runner.kill("SIGTERM");
+  await waitForFile(join(dir, "started"));
+  runner.kill("SIGTERM");
+  assert.deepEqual(await exited, [143, null]);
+  assert.match(readFileSync(log, "utf8"), /on-complete: terminated\n$/);
 });
