@@ -33,20 +33,22 @@ function script(dir: string, name: string, body: string) {
 test("on-complete: runs after the run is recorded and no longer active, without delaying runJob", async () => {
   const { dir, options } = setup("oc");
   const seen = join(dir, "seen.json");
+  const release = join(dir, "release");
   const cb = script(dir, "cb.sh", [
     `cat > ${seen}.stdin`,
     `if [ -e ${join(dir, "active", "oc.json")} ]; then echo active; else echo inactive; fi > ${seen}.active`,
     `cp ${join(dir, "runs.jsonl")} ${seen}.runs`,
-    `sleep 0.5`,
+    `while [ ! -e ${release} ]; do sleep 0.05; done`,
     `echo callback-said-hi`,
   ].join("\n"));
   const job = await createTick({ jobId: "oc", prompt: "echo done", cwd: dir, agent: "command", onComplete: cb,
     scheduleKind: "daily", scheduleOpts: { time: "09:00" } }, { stdout: quiet });
   assert.equal(job.onComplete, cb);
 
-  const t0 = Date.now();
+  // The callback cannot end before `release` exists, which is only after
+  // runJob has returned: a runJob that waited for it would end in "timeout".
   const res: any = await runJob(job, "manual", options);
-  assert.ok(Date.now() - t0 < 450, "runJob does not wait for the callback");
+  writeFileSync(release, "");
   assert.equal(Object.keys(res).includes("callback"), false, "callback is not part of the result's fields");
   assert.equal(await res.callback, "exit 0");
 
