@@ -491,11 +491,13 @@ test("runJob: a guard stdout containing NUL still runs the job", async () => {
 
 test("runJob: output from a lingering descendant after the child exited does not relabel the run", async () => {
   const { dir, options } = setup();
-  const idle = await add(dir, "late-idle", { prompt: "(sleep 0.1; echo late; sleep 1) & exit 0", idleTimeoutMs: 300 });
+  // `$$` is the job's shell: its pid is gone only once the runner has reaped it.
+  const parentGone = "while kill -0 $$ 2>/dev/null; do sleep 0.05; done";
+  const idle = await add(dir, "late-idle", { prompt: `(${parentGone}; echo late; sleep 3) & exit 0`, idleTimeoutMs: 1000 });
   const r1: any = await runJob(idle, "manual", options);
   assert.equal(r1.exitCode, 0);
   const cap = await add(dir, "late-cap", {
-    prompt: "(sleep 0.2; head -c 5000 /dev/zero | tr '\\0' x; sleep 1) & echo ok; exit 0", maxOutputBytes: 1000,
+    prompt: `(${parentGone}; head -c 5000 /dev/zero | tr '\\0' x; sleep 1) & echo ok; exit 0`, maxOutputBytes: 1000,
   });
   const r2: any = await runJob(cap, "manual", options);
   assert.equal(r2.exitCode, 0);
