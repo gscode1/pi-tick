@@ -1,6 +1,6 @@
 {
   "name": "pi-tick",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Persistent scheduled agent tasks for Pi, backed by launchd (macOS) or cron (Linux).",
   "repository": {
     "type": "git",

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-22
+
 ### Added
 - `cron` schedule kind: standard 5-field cron expressions (`--cron "0 8-22 * * 1-5"`, `--kind cron` or implied by `--cron`; `tick_create` gains `scheduleValue.expr`). Supports `*`, values, lists, ranges and `*/n` / `a-b/n` steps (numeric only, steps `1..max`; weekday `0`/`7` = Sunday; never-firing expressions such as Feb 31 are rejected at add time). Day-of-month / day-of-week follow Vixie cron semantics: OR when both fields are restricted, AND when either starts with `*`. launchd renders an exact `StartCalendarInterval` expansion (full-range fields collapse to wildcards, capped at 1024 entries; `*/n` day-step intersections with a restricted other day field are rejected on launchd because `StartCalendarInterval` always ORs `Day` and `Weekday`); the cron backend passes the validated expression through unchanged. Supported across `list` next-fire, `doctor` overdue detection (including DST transitions), and `--retries`.
 - `pi-tick config set on-failure <abs path>`: a global hook that runs after every failed run of any job, with the same contract as `--on-complete` and in addition to it. Once per retry chain (the final attempt); also when a `--when` guard errors, not when it skips (#105).
