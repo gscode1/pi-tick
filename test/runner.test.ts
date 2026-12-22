@@ -32,7 +32,9 @@ function createMockChild() {
   child.kill = (signal) => {
     if (child.killedWith !== undefined) return; // a real child closes once
     child.killedWith = signal;
-    child.emit("close", null, signal);
+    // Never from inside kill(): a real child's exit arrives later, after the
+    // output handler that triggered the kill has written its transcript.
+    setImmediate(() => child.emit("close", null, signal));
   };
   return child;
 }
@@ -321,12 +323,9 @@ test("runJob caps stdout by BYTES, not characters, for multi-byte content", asyn
     },
   });
   assert.equal(res.reason, "output_cap");
-  const transcriptBytes = statSync(res.transcriptPath).size;
-  assert.ok(
-    transcriptBytes < fullInput.length,
-    `transcript (${transcriptBytes}B) must be capped below the full input (${fullInput.length}B) — ` +
-      `a character-count cap would let the whole multi-byte chunk through uncapped`,
-  );
+  // 3 bytes are the first "é" and half of the second; a character-count cap
+  // would let the whole chunk through.
+  assert.equal(readFileSync(res.transcriptPath, "utf8"), "é\uFFFD");
 });
 
 test("runJob - signal", async () => {
