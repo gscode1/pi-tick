@@ -8,12 +8,20 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older run.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS runners are scarce: a job that gets none within 15 minutes fails
+        # the run. Pull requests already require the macOS job, so pushes to
+        # main skip it.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
