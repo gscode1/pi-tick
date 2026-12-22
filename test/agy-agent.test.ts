@@ -9,7 +9,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentAdapter } from "../extensions/tick/bin/agents/index.mjs";
 import {
-  plan, createLifecycle, usage, toChatEvents, afterRun, isConversationId, NO_RESULT_ERROR, AGY_BASE_ARGS,
+  plan, createLifecycle, usage, toChatEvents, afterRun, isConversationId, NO_RESULT_ERROR, AGY_BASE_ARGS, brainDir,
 } from "../extensions/tick/bin/agents/agy.mjs";
 import { resolveAgentBinary } from "../extensions/tick/bin/bin-resolve.mjs";
 import { runJob } from "../extensions/tick/bin/runner.mjs";
@@ -121,6 +121,27 @@ test("agy afterRun: deletes exactly the run's conversation; failures become a no
   assert.match(await afterRun({ lifecycle: rpc, executable: "/bin/agy", execFileFn: timedOut, timeoutMs: 5 }), /timed out after 5ms/);
   const throwing = () => { throw new Error("EACCES"); };
   assert.match(await afterRun({ lifecycle: rpc, executable: "/bin/agy", execFileFn: throwing }), /EACCES/);
+});
+
+test("agy afterRun: removes the brain directory `clean` leaves behind, only this conversation's", async () => {
+  const HOME = tempDir("tick-agy-home-");
+  const env = { HOME };
+  const mine = brainDir(SUCCESS_ID, env);
+  const other = brainDir("00000000-0000-4000-8000-000000000000", env);
+  const lifecycle = replay("success-tool.jsonl");
+  const seed = () => { for (const d of [mine, other]) { mkdirSync(d, { recursive: true }); writeFileSync(join(d, "transcript.jsonl"), "secret"); } };
+
+  seed();
+  const clean = (_f: string, _a: string[], _o: any, cb: any) => { assert.ok(existsSync(mine), "clean runs first"); cb(null, "", ""); };
+  assert.equal(await afterRun({ lifecycle, executable: "/bin/agy", env, execFileFn: clean }), null);
+  assert.equal(existsSync(mine), false);
+  assert.equal(existsSync(other), true);
+
+  // A failed `clean` is still reported, and the transcript still goes.
+  seed();
+  const failing = (_f: string, _a: string[], _o: any, cb: any) => cb(new Error("exit 1"), "", "error: nope\n");
+  assert.match((await afterRun({ lifecycle, executable: "/bin/agy", env, execFileFn: failing }))!, /error: nope$/);
+  assert.equal(existsSync(mine), false);
 });
 
 test("agy transcript: chat view shows tool calls with output, the response once, and errors", () => {
