@@ -31,7 +31,7 @@ Usage:
   pi-tick transcripts <id> [--limit N]
   pi-tick show <id> [--run N|--run-id <id>] [--tail M] [--raw] [--no-meta]
   pi-tick show <id> --diff [--run-id <id>]   (diff of an isolated run's branch)
-  pi-tick config <set|get|unset> <key> [value]   (keys: default-model, worktree-dir)
+  pi-tick config <set|get|unset> <key> [value]   (keys: default-model, worktree-dir, on-failure)
   pi-tick doctor [id] [--fix] [--json]
   pi-tick help
 

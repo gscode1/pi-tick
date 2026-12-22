@@ -1,4 +1,6 @@
-// callback.mjs — the optional `--on-complete <executable>` hook. After a run
+// callback.mjs — the optional `--on-complete <executable>` hook of a job, and
+// the global `config set on-failure <executable>` hook, which runs the same way
+// but only after a failed run (see startHooks in runner.mjs). After a run
 // is recorded (runs.jsonl + job.lastRun) and the run is no longer active,
 // the executable is spawned in the job's cwd with the run record as one JSON
 // line on stdin. Its stdout/stderr are appended to
@@ -12,8 +14,8 @@
 // `diffstat`, and PI_TICK_WORKTREE (already removed by then) and
 // PI_TICK_SOURCE_CWD are set.
 //
-// CLI-only (`pi-tick add --on-complete`): the tick_create tool has no field
-// for it, so a model cannot make pi-tick run an arbitrary executable.
+// CLI-only (`pi-tick add --on-complete`, `pi-tick config`): the tick_create
+// tool has no field for either, so a model cannot make pi-tick run an arbitrary executable.
 import { spawn } from "node:child_process";
 import { openSync, closeSync, writeSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -26,8 +28,8 @@ export function callbackLogPath(logsDir, jobId) {
 
 // Resolves once the callback has exited, failed to start, timed out, or was
 // aborted. Never rejects.
-export function runCallback(job, record, { logsDir, stderr = process.stderr, timeoutMs = CALLBACK_TIMEOUT_MS, spawnFn = spawn, whenStdout = null, extraEnv = {}, signal = null } = {}) {
-  if (!job.onComplete || !logsDir) return Promise.resolve(null);
+export function runCallback(job, record, { executable = job.onComplete, label = "on-complete", logsDir, stderr = process.stderr, timeoutMs = CALLBACK_TIMEOUT_MS, spawnFn = spawn, whenStdout = null, extraEnv = {}, signal = null } = {}) {
+  if (!executable || !logsDir) return Promise.resolve(null);
   const logPath = callbackLogPath(logsDir, job.id);
   let fd;
   try {
@@ -36,7 +38,7 @@ export function runCallback(job, record, { logsDir, stderr = process.stderr, tim
     writeSync(fd, `--- ${new Date().toISOString()} run ${record.runId} (${record.reason}, exit ${record.exitCode})\n`);
   } catch (err) {
     if (fd !== undefined) try { closeSync(fd); } catch { /* ignore */ }
-    stderr.write(`pi-tick: on-complete log: ${err.message}\n`);
+    stderr.write(`pi-tick: ${label} log: ${err.message}\n`);
     return Promise.resolve(null);
   }
 
@@ -49,11 +51,11 @@ export function runCallback(job, record, { logsDir, stderr = process.stderr, tim
       delete env.PI_TICK_SOURCE_CWD;
       if (whenStdout !== null) env.PI_TICK_WHEN_STDOUT = whenStdout;
       Object.assign(env, extraEnv);
-      child = spawnFn(job.onComplete, [], { cwd: job.cwd, env, detached: true, stdio: ["pipe", fd, fd] });
+      child = spawnFn(executable, [], { cwd: job.cwd, env, detached: true, stdio: ["pipe", fd, fd] });
     } catch (err) {
-      try { writeSync(fd, `on-complete: ${err.message}\n`); } catch { /* ignore */ }
+      try { writeSync(fd, `${label}: ${err.message}\n`); } catch { /* ignore */ }
       closeSync(fd);
-      stderr.write(`pi-tick: on-complete: ${err.message}\n`);
+      stderr.write(`pi-tick: ${label}: ${err.message}\n`);
       resolve(err.message);
       return;
     }
@@ -63,7 +65,7 @@ export function runCallback(job, record, { logsDir, stderr = process.stderr, tim
       finished = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      try { writeSync(fd, `on-complete: ${status}\n`); } catch { /* ignore */ }
+      try { writeSync(fd, `${label}: ${status}\n`); } catch { /* ignore */ }
       try { closeSync(fd); } catch { /* ignore */ }
       resolve(status);
     };

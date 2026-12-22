@@ -29,14 +29,14 @@ export function validatePrompt(prompt) {
 
 // The callback only runs after a job fires, so catch a typo or a missing
 // chmod +x at add/enable time instead of in logs/<id>.callback.log hours later.
-export function validateExecutable(path) {
+export function validateExecutable(path, label = "--on-complete") {
   let st;
   try { st = statSync(path); } catch {
-    fail(`--on-complete: ${path} does not exist`, 2);
+    fail(`${label}: ${path} does not exist`, 2);
   }
-  if (!st.isFile()) fail(`--on-complete: ${path} is not a file`, 2);
+  if (!st.isFile()) fail(`${label}: ${path} is not a file`, 2);
   try { accessSync(path, fsConstants.X_OK); } catch {
-    fail(`--on-complete: ${path} is not executable`, 2);
+    fail(`${label}: ${path} is not executable`, 2);
   }
 }
 
