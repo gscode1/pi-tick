@@ -33,6 +33,7 @@ import { join } from "node:path";
 import { logsDir as defaultLogsDir, dataDir } from "../paths.mjs";
 import { withFileLock } from "../catalog.mjs";
 import { resolveScheduleFields, intervalCalendarForm, CALENDAR_INTERVAL_HINT } from "../schedule.mjs";
+import { parseCronExpr } from "../cron-expr.mjs";
 
 // Cron weekday numbering is identical to launchd: Sun=0..Sat=6. Schedule
 // interpretation (hour/minute/weekdays/offset) is shared with the launchd
@@ -105,6 +106,12 @@ export function buildCronLine(job, opts) {
   } else if (s.kind === "once") {
     const fields = resolveScheduleFields(s);
     schedule = `${fields.minute} ${fields.hour} ${fields.day} ${fields.month} *`;
+  } else if (s.kind === "cron") {
+    // Pass the validated expression through unchanged (whitespace-normalized):
+    // cron renders it natively, and rewriting `*/n` as an explicit list would
+    // drop the field's star flag and flip Vixie cron's DOM/DOW AND semantics
+    // to OR. Weekday 7 (Sunday) is accepted by cron as-is.
+    try { schedule = parseCronExpr(s.value?.expr).expr; } catch (err) { return { error: err.message }; }
   } else {
     return { error: `unknown schedule kind: ${s.kind}` };
   }
@@ -266,6 +273,10 @@ export const cronBackend = {
   minimumIntervalSeconds: MIN_INTERVAL_SECONDS,
   label: labelFor,
   scheduleError: (schedule) => {
+    if (schedule.kind === "cron") {
+      // One crontab line per job — no expansion cap here, only syntax.
+      try { parseCronExpr(schedule.value?.expr); return null; } catch (err) { return err.message; }
+    }
     if (schedule.kind !== "interval") return null;
     return intervalError(resolveScheduleFields(schedule));
   },

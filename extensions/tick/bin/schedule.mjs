@@ -2,6 +2,7 @@
 
 import { fail } from "./errors.mjs";
 import { getMinIntervalSeconds, activeBackend } from "./backend-info.mjs";
+import { parseCronExpr, nextCronFire, prevCronFire } from "./cron-expr.mjs";
 
 export const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -16,7 +17,8 @@ export const KIND_INTERVAL = "interval";
 export const KIND_DAILY = "daily";
 export const KIND_WEEKLY = "weekly";
 export const KIND_ONCE = "once";
-export const VALID_KINDS = [KIND_INTERVAL, KIND_DAILY, KIND_WEEKLY, KIND_ONCE];
+export const KIND_CRON = "cron";
+export const VALID_KINDS = [KIND_INTERVAL, KIND_DAILY, KIND_WEEKLY, KIND_ONCE, KIND_CRON];
 
 // One-shot timestamps intentionally use minute precision. Both supported
 // backends render calendar fields and cannot provide portable sub-minute
@@ -198,6 +200,22 @@ function nextCalendarFormAt(now, form) {
   return null;
 }
 
+// Validate a 5-field cron expression (see cron-expr.mjs for the grammar).
+// Returns the whitespace-normalized expression. Rejects expressions that
+// can never fire (e.g. Feb 31) and — like validateInterval — schedules the
+// active backend cannot render, at add time rather than enable time.
+export function validateCron(expr) {
+  if (expr === true) fail(`--cron requires a value`, 2);
+  if (expr == null) fail(`--kind cron requires --cron "<minute hour day-of-month month day-of-week>"`, 2);
+  const parsed = parseCronExpr(expr);
+  if (nextCronFire(parsed, new Date()) === null) {
+    fail(`invalid cron expression '${parsed.expr}': it never fires (no matching date within 40 years)`, 2);
+  }
+  const problem = activeBackend().scheduleError?.({ kind: KIND_CRON, value: { expr: parsed.expr } });
+  if (problem) fail(problem, 2);
+  return parsed.expr;
+}
+
 export function buildSchedule(kind, opts) {
   validateKind(kind);
   if (kind === KIND_INTERVAL) {
@@ -226,6 +244,9 @@ export function buildSchedule(kind, opts) {
   }
   if (kind === KIND_ONCE) {
     return { kind, value: { at: validateOnceAt(opts.at) } };
+  }
+  if (kind === KIND_CRON) {
+    return { kind, value: { expr: validateCron(opts.cron) } };
   }
   fail(`unreachable: kind '${kind}'`, 2);
 }
@@ -334,6 +355,12 @@ export function nextFireAt(schedule, now = new Date()) {
   if (s.kind === KIND_ONCE) {
     return new Date(s.value.at).toISOString();
   }
+  if (s.kind === KIND_CRON) {
+    try {
+      const at = nextCronFire(parseCronExpr(s.value.expr), now);
+      return at ? at.toISOString() : "--";
+    } catch { return "--"; }
+  }
   return "--";
 }
 
@@ -402,6 +429,12 @@ export function previousFireAt(schedule, now = new Date()) {
   if (s.kind === KIND_ONCE) {
     const at = new Date(s.value.at);
     return { at: at.getTime() <= now.getTime() ? at.toISOString() : null, calibrated: true };
+  }
+  if (s.kind === KIND_CRON) {
+    try {
+      const at = prevCronFire(parseCronExpr(s.value.expr), now);
+      return { at: at ? at.toISOString() : null, calibrated: true };
+    } catch { return { at: null, calibrated: true }; }
   }
   return { at: null, calibrated: false };
 }

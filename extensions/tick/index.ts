@@ -351,18 +351,18 @@ export default function (pi: ExtensionAPI): void {
     name: "tick_create",
     label: "Create Scheduled Job",
     description:
-      "Create a scheduled agent job. Jobs may recur (interval/daily/weekly) or run once at an absolute ISO-8601 timestamp. Jobs are disabled by default; pass enabled=true to register the schedule in the same call.",
+      "Create a scheduled agent job. Jobs may recur (interval/daily/weekly/cron) or run once at an absolute ISO-8601 timestamp. Jobs are disabled by default; pass enabled=true to register the schedule in the same call.",
     promptSnippet: "Schedule a prompt to run once or on a recurring schedule.",
     promptGuidelines: [
       "Use scheduleKind=once with scheduleValue.at for a one-shot prompt. The timestamp must be absolute ISO-8601, minute precision, and in the future.",
-      "Use tick_create to schedule a recurring prompt with interval, daily, or weekly, or a one-shot prompt with once and scheduleValue.at. Pass enabled=true to also enable scheduling; otherwise the job is a draft and must be enabled separately via the CLI.",
+      "Use tick_create to schedule a recurring prompt with interval, daily, weekly, or a 5-field cron expression (scheduleKind=cron, scheduleValue.expr, e.g. '0 8-22 * * 1-5' for weekdays hourly 08:00-22:00), or a one-shot prompt with once and scheduleValue.at. Pass enabled=true to also enable scheduling; otherwise the job is a draft and must be enabled separately via the CLI.",
       "Use tick_list to inspect existing jobs before creating a new one with the same id.",
     ],
     parameters: Type.Object({
       jobId: Type.String({ description: "Job id; matches /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/" }),
       prompt: Type.String({ description: "The prompt to run on each fire (≤ 16KB)" }),
       cwd: Type.String({ description: "Absolute path to the working directory" }),
-      scheduleKind: StringEnum(["interval", "daily", "weekly", "once"] as const),
+      scheduleKind: StringEnum(["interval", "daily", "weekly", "once", "cron"] as const),
       scheduleValue: Type.Object({
         minutes: Type.Optional(Type.Number({ description: "interval: minutes (≥0)" })),
         seconds: Type.Optional(Type.Number({ description: "interval: seconds (≥0); interval must total ≥ 5s" })),
@@ -371,6 +371,7 @@ export default function (pi: ExtensionAPI): void {
         time: Type.Optional(Type.String({ description: "daily/weekly: HH:MM in 24h format" })),
         days: Type.Optional(Type.Array(Type.String(), { description: "weekly: list of weekday names (monday, tuesday, ...)" })),
         at: Type.Optional(Type.String({ description: "once: absolute ISO-8601 timestamp, minute precision, and in the future" })),
+        expr: Type.Optional(Type.String({ description: "cron: standard 5-field expression (minute hour day-of-month month day-of-week); *, values, lists, ranges, */n and a-b/n steps; weekday 0 or 7 = Sunday. Example: '0 8-22 * * 1-5'" })),
       }),
       enabled: Type.Optional(Type.Boolean({ description: "If true, register the schedule with the active backend in the same call" })),
       model: Type.Optional(Type.String({ description: "Optional model id (passed to pi as --model)" })),
