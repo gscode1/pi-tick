@@ -19,6 +19,14 @@ export async function cmdDisable(argv, { stdout = process.stdout, stderr = proce
   if (!preJob) fail(`no such job: ${id}`, 4);
 
   if (!preJob.enabled) {
+    // The scheduler can still hold an entry: `enable` registered it and then
+    // failed to save the catalog, or a one-shot's self-unregister failed.
+    if (activeBackend().status(id).registered) {
+      const left = await activeBackend().unregister(id);
+      if (!left.ok) fail(left.error, 1);
+      stdout.write(`job '${id}' was already disabled; removed its leftover ${activeBackend().name} entry\n`);
+      return 0;
+    }
     stdout.write(`job '${id}' is already disabled\n`);
     return 0;
   }
