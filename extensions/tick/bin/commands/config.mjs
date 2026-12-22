@@ -3,11 +3,13 @@
 import { ensureDataDirs, loadConfig, updateConfig } from "../catalog.mjs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
+import { validateExecutable } from "../validate.mjs";
 import { isAbsolute, resolve } from "node:path";
 
 // Tick-scoped config commands. Keys: `default-model`, applied at run time
-// when a job doesn't pin one, and `worktree-dir`, the root for
-// `--isolate worktree` runs of jobs without their own `--worktree-dir`.
+// when a job doesn't pin one; `worktree-dir`, the root for
+// `--isolate worktree` runs of jobs without their own `--worktree-dir`; and
+// `on-failure`, an executable run after every failed run of any job.
 // Designed for one key at a time; extend the table below if more land.
 // `normalize` (optional) validates a value being set and returns what to store.
 export const CONFIG_KEYS = {
@@ -20,6 +22,15 @@ export const CONFIG_KEYS = {
     write: (cfg, value) => ({ ...cfg, worktreeDir: value }),
     normalize: (value) => {
       if (!isAbsolute(value)) fail(`config set worktree-dir: value must be an absolute path (got '${value}')`, 2);
+      return resolve(value);
+    },
+  },
+  "on-failure": {
+    read: (cfg) => cfg.onFailure,
+    write: (cfg, value) => ({ ...cfg, onFailure: value }),
+    normalize: (value) => {
+      if (!isAbsolute(value)) fail(`config set on-failure: value must be an absolute path (got '${value}')`, 2);
+      validateExecutable(value, "config set on-failure");
       return resolve(value);
     },
   },

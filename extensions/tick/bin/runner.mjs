@@ -449,12 +449,12 @@ function appendRunRecord(record) {
 //   2. the record is appended to runs.jsonl;
 //   3. job.lastRun is updated (job.lastSkippedAt for a guard skip);
 //   4. the job's slot is released (`ownerId` owns the active record);
-//   5. --on-complete starts (`callback` factory; none for guard outcomes: no
-//      agent ran, nothing to hand over).
+//   5. the hooks start (startHooks): --on-complete, and the global on-failure
+//      hook when the run failed.
 // The slot is released only after lastRun is current, so the job is never
-// "not running" with a stale lastRun; --on-complete starts last so a slow
-// callback cannot hold the slot or delay `pi-tick kill`/concurrency checks.
-async function finishRun(job, record, { ownerId, iso = null, transcriptPath = null, transcriptBytes = null, options, callback = null }) {
+// "not running" with a stale lastRun; the hooks start last so a slow
+// one cannot hold the slot or delay `pi-tick kill`/concurrency checks.
+async function finishRun(job, record, { ownerId, iso = null, transcriptPath = null, transcriptBytes = null, options, hooks = {} }) {
   const { transcriptsDir, logsDir, stderr = process.stderr, worktreeDir } = options;
   // Retry-chain fields only on a chain's records: a job without --retries
   // writes exactly the record it always did (no chainId = attempt 1, final).
@@ -476,7 +476,19 @@ async function finishRun(job, record, { ownerId, iso = null, transcriptPath = nu
     ...(record.costUsd != null ? { costUsd: record.costUsd } : {}),
     ...(record.chainId ? { attempt: record.attempt } : {}),
     ...(record.isolate ? { branch: record.branch ?? null, diffstat: record.diffstat ?? null } : {}),
-  }, callback ? callback(record) : Promise.resolve(null));
+  }, startHooks(job, record, options, hooks));
+}
+
+// Starts the job's --on-complete and, for a failed run, the global on-failure
+// hook (`config set on-failure`), side by side. Resolves to the --on-complete
+// status once both have ended. A guard outcome gets no --on-complete (no agent
+// ran, nothing to hand over), but a broken guard is a failure.
+function startHooks(job, record, { logsDir, stderr = process.stderr, onFailure = null }, { onComplete = true, whenStdout = null, extraEnv = {} }) {
+  const common = { logsDir, stderr, whenStdout, extraEnv };
+  return Promise.all([
+    onComplete ? runLiveCallback(job, record, common) : null,
+    onFailure && record.exitCode !== 0 ? runLiveCallback(job, record, { ...common, executable: onFailure, label: "on-failure" }) : null,
+  ]).then(([status]) => status);
 }
 
 // runCallback as a live run: the callback is detached and its time limit is a
@@ -497,8 +509,8 @@ function runLiveCallback(job, record, options) {
 // Records a run that ended before any agent was spawned (guard skip/failure,
 // worktree/setup failure). No agent attempt was made, so it carries no
 // retry-chain fields.
-function recordWithoutAgent(job, record, options, callback = null) {
-  return finishRun(job, record, { ownerId: record.runId, options, callback });
+function recordWithoutAgent(job, record, options, hooks) {
+  return finishRun(job, record, { ownerId: record.runId, options, hooks });
 }
 
 // ─── Phase: guard (`--when`) ────────────────────────────────────────────
@@ -555,7 +567,7 @@ async function runGuardPhase(job, { runId, startedAt, triggerKind, env, agent, o
       model: null,
     };
     if (agent !== "pi") record.agent = agent;
-    return { run: false, result: await recordWithoutAgent(job, record, options) };
+    return { run: false, result: await recordWithoutAgent(job, record, options, { onComplete: false }) };
   } finally {
     // Idempotent: also covers the pass path, where the agent's own active
     // record (same runId) replaces this one.
@@ -611,7 +623,7 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
     };
     if (agent !== "pi") record.agent = agent;
     const extraEnv = isolationEnv(job, wt && wt.ok ? wt.dir : null);
-    return { ok: false, result: await recordWithoutAgent(job, record, options, () => runLiveCallback(job, record, { logsDir: options.logsDir, stderr, whenStdout, extraEnv })) };
+    return { ok: false, result: await recordWithoutAgent(job, record, options, { whenStdout, extraEnv }) };
   };
   try {
     wt = await createWorktree(job, { runId, root });
@@ -727,7 +739,7 @@ const newRunId = () => randomBytes(4).toString("hex");
 export const RETRY_POLL_MS = 500;
 
 async function runJobInner(job, trigger, options) {
-  const { logsDir, stderr = process.stderr, envPath, defaultModel } = options;
+  const { stderr = process.stderr, envPath, defaultModel } = options;
 
   const adapter = agentAdapter(job.agent);
   const startedAt = new Date().toISOString();
@@ -896,7 +908,7 @@ async function runJobInner(job, trigger, options) {
 
     return await finishRun(job, final.record, {
       ownerId: chainId, iso, transcriptPath: final.transcriptPath, transcriptBytes: final.transcriptBytes, options,
-      callback: (record) => runLiveCallback(job, record, { logsDir, stderr, whenStdout, extraEnv: isoEnv }),
+      hooks: { whenStdout, extraEnv: isoEnv },
     });
   } finally {
     // Safety net: whatever happened above, a chain never leaves its slot held.

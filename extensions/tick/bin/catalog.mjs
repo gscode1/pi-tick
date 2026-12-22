@@ -402,17 +402,20 @@ export function loadConfig({ stderr = process.stderr, strict = false } = {}) {
       configWarned = true;
       try { stderr.write(`pi-tick: warning: ${err.message}; using defaults\n`); } catch { /* */ }
     }
-    return { defaultModel: null, worktreeDir: null };
+    return { defaultModel: null, worktreeDir: null, onFailure: null };
   }
   // Be lenient: drop junk fields, keep `defaultModel` if it's a non-empty
-  // string and `worktreeDir` if it's an absolute path.
+  // string and `worktreeDir` / `onFailure` if they are absolute paths.
   const dm = typeof parsed.defaultModel === "string" && parsed.defaultModel.length > 0
     ? parsed.defaultModel
     : null;
   const wd = typeof parsed.worktreeDir === "string" && isAbsolute(parsed.worktreeDir)
     ? parsed.worktreeDir
     : null;
-  return { defaultModel: dm, worktreeDir: wd };
+  const of = typeof parsed.onFailure === "string" && isAbsolute(parsed.onFailure)
+    ? parsed.onFailure
+    : null;
+  return { defaultModel: dm, worktreeDir: wd, onFailure: of };
 }
 
 // The raw parsed config.json ({} when missing), unknown keys included.

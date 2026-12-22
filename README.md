@@ -91,7 +91,7 @@ pi-tick delete nightly-recap
 | `pi-tick transcripts <id> [--limit N]` | List transcript files for a job, newest first. |
 | `pi-tick show <id> [--run N\|--run-id <id>] [--tail M] [--raw] [--no-meta]` | Chat-style view of a transcript (default: latest). `--run N` picks the Nth most recent; `--run-id` picks a run shown by `pi-tick log`. `--tail M` keeps the last M assistant turns. `--raw` emits JSONL events, one per line (`event:` prefix for `jq` pipelines). `--no-meta` skips the run header. |
 | `pi-tick show <id> --diff [--run-id <id>]` | Print `git diff <baseSha>..<branch>` for the job's most recent run that produced a branch (or the named run). See [Worktree isolation](#worktree-isolation---isolate-worktree). |
-| `pi-tick config <set\|get\|unset> <key> [value]` | Read or write tick-scoped config. Keys: `default-model` (see below) and `worktree-dir` (an absolute path; see [Worktree isolation](#worktree-isolation---isolate-worktree)). |
+| `pi-tick config <set\|get\|unset> <key> [value]` | Read or write tick-scoped config. Keys: `default-model` (see below), `worktree-dir` (an absolute path; see [Worktree isolation](#worktree-isolation---isolate-worktree)) and `on-failure` (an executable; see [Failure hook](#failure-hook-config-set-on-failure)). |
 | `pi-tick doctor [id] [--fix] [--json]` | Find enabled jobs that silently stopped firing (see below). Exits 1 when any job needs attention. |
 | `pi-tick help` | Print usage. |
 
@@ -301,6 +301,28 @@ executable after every run of the job, in the job's cwd, with the run record
   out with the scheduler logs and removed by `pi-tick delete`.
 
 Like command jobs, it is CLI-only: `tick_create` has no field for it.
+
+### Failure hook (`config set on-failure`)
+
+```sh
+pi-tick config set on-failure /abs/path/to/executable
+pi-tick config unset on-failure
+```
+
+One executable for all jobs, run after every run that ends with a non-zero
+exit code (`model_error`, `timeout`, `killed`, `setup_failed`, ...). It works
+like `--on-complete` (record on stdin, job's cwd, 30s limit, same log file,
+never changes the outcome) and runs in addition to a job's own one.
+
+- With `--retries` it runs once, for the final attempt.
+- It runs when a `--when` guard itself fails (`guard_failed`), not when the
+  guard skips the run.
+- It only sees runs. A job that never starts one (the scheduler did not fire,
+  a missing `cwd` or agent binary, a missed one-shot) does not trigger it; run
+  `pi-tick doctor` on a schedule for those.
+- The record includes `finalTextPreview`, the start of the agent's answer.
+  Mind that before forwarding it to an outside service.
+- The path must exist and be executable when it is set.
 
 ### Guard commands (`--when`)
 
@@ -769,7 +791,7 @@ still create-and-enable in one call by passing `enabled: true` to
 ~/.pi/agent/tick/                         # data dir, created on first session_start
 ├── jobs.json                             # the catalog (mode 0600)
 ├── runs.jsonl                            # append-only audit log (mode 0600; rotates to runs.jsonl.1 above 10 MB)
-├── config.json                           # tick-scoped config (default-model, worktree-dir)
+├── config.json                           # tick-scoped config (default-model, worktree-dir, on-failure)
 ├── pi-tick.mjs                           # stable shim; plists/crontab/symlinks point here (mode 0755)
 ├── cli/                                  # installed CLI code (replaced on upgrade; not user data)
 │   ├── current -> 0.3.0-1a2b3c4d5e6f     # atomically swapped symlink
@@ -782,7 +804,7 @@ still create-and-enable in one call by passing `enabled: true` to
 └── logs/                                 # scheduler + hook output (mode 0700)
     ├── nightly-recap.out.log
     ├── nightly-recap.err.log
-    └── nightly-recap.callback.log        # --on-complete output
+    └── nightly-recap.callback.log        # --on-complete and on-failure output
 
 ~/Library/LaunchAgents/
 └── dev.pi.tick.<jobId>.plist             # one per enabled job (macOS)

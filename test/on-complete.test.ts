@@ -9,7 +9,8 @@ import { runJob, pruneLogs } from "../extensions/tick/bin/runner.mjs";
 import { runCallback, callbackLogPath } from "../extensions/tick/bin/callback.mjs";
 import { createTick } from "../extensions/tick/bin/commands/add.mjs";
 import { cleanupJobArtifacts } from "../extensions/tick/bin/catalog.mjs";
-import { waitForCallback } from "../extensions/tick/bin/commands/run.mjs";
+import { cmdRun, waitForCallback } from "../extensions/tick/bin/commands/run.mjs";
+import { cmdConfig } from "../extensions/tick/bin/commands/config.mjs";
 import { tempDir } from "./_helpers.ts";
 
 const CLI = fileURLToPath(new URL("../extensions/tick/bin/pi-tick.mjs", import.meta.url));
@@ -202,4 +203,71 @@ test("on-complete: a second signal kills the callback of a terminated run", asyn
   runner.kill("SIGTERM");
   assert.deepEqual(await exited, [143, null]);
   assert.match(readFileSync(log, "utf8"), /on-complete: terminated\n$/);
+});
+
+// ─── config set on-failure ──────────────────────────────────────────────
+// A hook that appends each record it gets, and the records so far.
+function recorder(dir: string) {
+  const file = join(dir, "failures.jsonl");
+  return {
+    onFailure: script(dir, "on-failure.sh", `cat >> '${file}'`),
+    records: () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [],
+  };
+}
+const daily = { agent: "command", scheduleKind: "daily", scheduleOpts: { time: "09:00" } };
+
+test("on-failure: runs after a failed run only, in addition to --on-complete", async () => {
+  const { dir, logsDir, options } = setup("of");
+  const { onFailure, records } = recorder(dir);
+  const good = await createTick({ ...daily, jobId: "of-good", prompt: "true", cwd: dir }, { stdout: quiet });
+  await ((await runJob(good, "manual", { ...options, onFailure })) as any).callback;
+  assert.deepEqual(records(), []);
+
+  const bad = await createTick({ ...daily, jobId: "of-bad", prompt: "exit 3", cwd: dir, onComplete: script(dir, "cb.sh", "exit 7") }, { stdout: quiet });
+  const res: any = await runJob(bad, "manual", { ...options, onFailure });
+  assert.equal(await res.callback, "exit 7", "the callback status stays --on-complete's");
+  assert.equal(res.exitCode, 3);
+  assert.deepEqual(records().map((r) => [r.runId, r.exitCode]), [[res.runId, 3]]);
+  const log = readFileSync(callbackLogPath(logsDir, "of-bad"), "utf8");
+  assert.match(log, /^on-complete: exit 7$/m);
+  assert.match(log, /^on-failure: exit 0$/m);
+});
+
+test("on-failure: a broken --when guard triggers it, a skip does not", async () => {
+  const { dir, options } = setup("ofg");
+  const { onFailure, records } = recorder(dir);
+  const onComplete = script(dir, "cb.sh", `touch '${join(dir, "completed")}'`);
+  for (const [id, when] of [["ofg-skip", "exit 1"], ["ofg-broken", "exit 9"]]) {
+    const job = await createTick({ ...daily, jobId: id, prompt: "true", cwd: dir, when, onComplete }, { stdout: quiet });
+    await ((await runJob(job, "manual", { ...options, onFailure })) as any).callback;
+  }
+  assert.deepEqual(records().map((r) => [r.jobId, r.reason]), [["ofg-broken", "guard_failed"]]);
+  assert.equal(existsSync(join(dir, "completed")), false, "guard outcomes still get no --on-complete");
+});
+
+test("on-failure: a retry chain triggers it once, for the final attempt", async () => {
+  const { dir, options } = setup("ofr");
+  const { onFailure, records } = recorder(dir);
+  const job = await createTick({ ...daily, jobId: "ofr", prompt: "true", cwd: dir, retries: "2", retryDelay: "1s" }, { stdout: quiet });
+  // Only a run that never started is retried for a command job.
+  const res: any = await runJob(job, "manual", { ...options, onFailure, executable: join(dir, "missing-shell"), sleep: async () => {}, now: (() => { let t = 0; return () => (t += 5000); })() });
+  await res.callback;
+  assert.equal(readFileSync(join(dir, "runs.jsonl"), "utf8").trim().split("\n").length, 3);
+  assert.deepEqual(records().map((r) => [r.runId, r.attempt, r.finalAttempt]), [[res.runId, 3, true]]);
+});
+
+test("on-failure: set through config, validated, picked up by run, and unset", async () => {
+  const { dir } = setup("ofc");
+  const { onFailure, records } = recorder(dir);
+  const io = { stdout: quiet, stderr: quiet } as any;
+  const set = async (v: string) => cmdConfig(["set", "on-failure", v], io);
+  await assert.rejects(set("notify.sh"), /absolute path/);
+  await assert.rejects(set(join(dir, "missing")), /config set on-failure: .* does not exist/);
+  await set(onFailure);
+  await createTick({ ...daily, jobId: "ofc", prompt: "exit 4", cwd: dir }, { stdout: quiet });
+  assert.equal(await cmdRun(["ofc", "--manual"], io), 4);
+  assert.equal(records().length, 1);
+  await cmdConfig(["unset", "on-failure"], io);
+  assert.equal(await cmdRun(["ofc", "--manual"], io), 4);
+  assert.equal(records().length, 1);
 });

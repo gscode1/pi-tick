@@ -31,7 +31,7 @@ export async function waitForCallback(callback, { manual, stderr, noticeDelayMs 
   if (!callback) return;
   if (!manual) { await callback; return; }
   const timer = setTimeout(() => {
-    stderr.write(`pi-tick: run finished; waiting for --on-complete (up to ${CALLBACK_TIMEOUT_MS / 1000}s)…\n`);
+    stderr.write(`pi-tick: run finished; waiting for --on-complete / on-failure (up to ${CALLBACK_TIMEOUT_MS / 1000}s)…\n`);
   }, noticeDelayMs);
   try { await callback; } finally { clearTimeout(timer); }
 }
@@ -180,6 +180,7 @@ export async function cmdRun(argv, { stdout = process.stdout, stderr = process.s
     envPath: augmentedPath(),
     defaultModel: config.defaultModel,
     worktreeDir: config.worktreeDir,
+    onFailure: config.onFailure,
     skipGuard,
     stderr,
     ...runOptions,
