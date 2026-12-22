@@ -10,8 +10,12 @@
 // `usage` holds the tokens (agy reports no cost). A run is never retried.
 //
 // Every run creates a saved agy conversation; afterRun deletes it again
-// (`agy conversations clean --yes <id>`), best effort.
+// (`agy conversations clean --yes <id>`, then the `brain/<id>` directory that
+// command leaves behind), best effort.
 import { execFile } from "node:child_process";
+import { rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { substituteWhenStdout } from "../guard.mjs";
 import { renderTranscript as renderPiTranscript } from "./pi.mjs";
 
@@ -126,11 +130,26 @@ export function createLifecycle() {
 
 export const CLEANUP_TIMEOUT_MS = 10_000;
 
+// Where agy keeps a conversation's transcript and tool output. `clean` deletes
+// the conversation but not this directory (seen with agy 1.5.25 and 1.6.2).
+export const brainDir = (id, env = process.env) => join(env.HOME || homedir(), ".gemini", "antigravity-cli", "brain", id);
+
 // Deletes the run's saved conversation. Never throws; resolves to a note
 // (string) when the cleanup did not happen, else null.
-export function afterRun({ lifecycle, executable, env: childEnv, cwd, execFileFn = execFile, timeoutMs = CLEANUP_TIMEOUT_MS }) {
+export async function afterRun({ lifecycle, executable, env: childEnv, cwd, execFileFn = execFile, timeoutMs = CLEANUP_TIMEOUT_MS }) {
   const id = lifecycle && typeof lifecycle.getConversationId === "function" ? lifecycle.getConversationId() : null;
-  if (!isConversationId(id)) return Promise.resolve(null);
+  if (!isConversationId(id)) return null;
+  const note = await cleanConversation(id, { executable, childEnv, cwd, execFileFn, timeoutMs });
+  // After `clean`, and also when it failed: the transcript must not stay.
+  try {
+    await rm(brainDir(id, childEnv), { recursive: true, force: true });
+  } catch (err) {
+    return note ?? `could not delete agy conversation ${id}: ${err.message}`;
+  }
+  return note;
+}
+
+function cleanConversation(id, { executable, childEnv, cwd, execFileFn, timeoutMs }) {
   return new Promise((resolve) => {
     try {
       execFileFn(executable, ["conversations", "clean", "--yes", id], {

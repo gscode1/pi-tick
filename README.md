@@ -233,6 +233,13 @@ and `run`/`doctor` report a missing `agy` binary (`missing-agent`).
   model runs shell commands, fetches URLs and writes files anywhere your user
   can, without asking — the same trust level as a `pi` job. Only schedule
   prompts you would run unattended in that `cwd`.
+- **The checkout can run code.** agy loads hooks (`.agents/hooks.json`), MCP
+  servers (`.agents/mcp_config.json`) and plugins (`.agents/plugins/`) from
+  the job's `cwd` and runs their commands without a trust prompt, whatever the
+  model does (checked with agy 1.5.25 and 1.6.2). agy has no option to turn
+  this off, so only point an agy job at a repo whose contents you trust; use
+  `--agent claude` otherwise, which ignores the repo's settings and MCP
+  servers.
 - **Prompt in argv.** agy reads the prompt only from its command line, so it
   is visible in `ps` to other local users while the run lasts; do not put
   secrets in it. It is passed as one `--print=<prompt>` argument, so a prompt
@@ -241,7 +248,9 @@ and `run`/`doctor` report a missing `agy` binary (`missing-agent`).
   exceed the limit; the run then fails as `spawn_error` (`E2BIG`).
 - **Conversations.** Every agy run saves a conversation. After the run
   (success, failure or kill) pi-tick deletes it with
-  `agy conversations clean --yes <conversation id>` (10 s limit). A failed
+  `agy conversations clean --yes <conversation id>` (10 s limit), and then
+  removes `~/.gemini/antigravity-cli/brain/<conversation id>`, the transcript
+  and tool output that command leaves behind. A failed
   cleanup does not change the run's outcome; it is noted on pi-tick's stderr
   and at the end of the transcript. agy's own cwd → last-conversation cache
   (`~/.gemini/antigravity-cli/cache/last_conversations.json`) is not touched.
